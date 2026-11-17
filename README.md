@@ -68,6 +68,7 @@ options:
 - MIS [number] maximum number of input streams
 - OS [number] number of output streams
 - sack [Object] optional, socket option SCTP_DELAYED_SACK as defined in [RFC](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.19), set on the listening socket and inherited by every accepted association
+- typeOfService [number] optional TOS byte (DSCP in its upper six bits, 0–255) for every packet: set on the listening socket before `listen()`, so the INIT ACK and COOKIE ACK carry it, and on every accepted association before `'connection'` (Linux does not pass a listener's TOS on to it)
   - delay [number] `sack_delay` of socket option
   - freq [number] `sack_freq` of socket option
 
@@ -157,6 +158,17 @@ See Node's [Stream].
 ### `duplex`.setNoDelay([noDelay])
 
 Like Node's [Net].
+
+### `duplex`.setTypeOfService(tos) -> `duplex`
+
+Like Node's [Net]: sets the TOS byte (IP_TOS) of every packet the association sends from now on; `tos` is an integer
+0–255 with the DSCP in its upper six bits. Packets already sent, the handshake among them, keep what they had: to mark
+those too, pass `typeOfService` to `connect()` or `createServer()`.
+
+### `duplex`.getTypeOfService() -> number
+
+Like Node's [Net]: the socket's TOS byte as the kernel holds it. Its two low bits are ECN, which Linux SCTP sets to
+ECT(0) itself and keeps when the TOS is set.
 
 ### `duplex`.status()
 

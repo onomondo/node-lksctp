@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <netinet/sctp.h>
 #include <arpa/inet.h>
+#include <netinet/in.h>
 
 #include <unistd.h>
 
@@ -275,6 +276,62 @@ napi_value setsockopt_nodelay(napi_env env, napi_callback_info info) {
   }
 
   return napi_helper_create_errno_result_asserted(env, errno_value);
+}
+
+// IP_TOS — the whole TOS byte, DSCP in its upper six bits, as net.Socket#setTypeOfService takes it. The socket is
+// AF_INET (create_socket), and on it the kernel stamps this byte on every SCTP packet of the association unless a path
+// carries a DSCP of its own (SCTP_PEER_ADDR_PARAMS spp_dscp, RFC 6458 8.1.12).
+napi_value setsockopt_ip_tos(napi_env env, napi_callback_info info) {
+  int rc;
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_status status;
+  int errno_value;
+  int value;
+
+  status = napi_helper_require_args_or_throw(env, info, 1, &js_args_obj);
+  if (status != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_ip_tos: fd must be provided as number");
+  value = napi_helper_require_named_int32_asserted(env, js_args_obj, "value", "setsockopt_ip_tos: value must be provided as number");
+
+  rc = setsockopt(fd, IPPROTO_IP, IP_TOS, &value, sizeof(value));
+  if (rc < 0) {
+    errno_value = errno;
+  } else {
+    errno_value = 0;
+  }
+
+  return napi_helper_create_errno_result_asserted(env, errno_value);
+}
+
+napi_value getsockopt_ip_tos(napi_env env, napi_callback_info info) {
+  int rc;
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  napi_status status;
+  int value = 0;
+  socklen_t value_length = sizeof(value);
+
+  status = napi_helper_require_args_or_throw(env, info, 1, &js_args_obj);
+  if (status != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_ip_tos: fd must be provided as number");
+
+  rc = getsockopt(fd, IPPROTO_IP, IP_TOS, &value, &value_length);
+  if (rc < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "value", value);
+
+  return js_ret_obj;
 }
 
 napi_value setsockopt_sctp_event(napi_env env, napi_callback_info info) {
@@ -1266,6 +1323,8 @@ NAPI_MODULE_INIT() {
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_recvrcvinfo", setsockopt_sctp_recvrcvinfo, NULL, "failed to add setsockopt_sctp_recvrcvinfo");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_linger", setsockopt_linger, NULL, "failed to add setsockopt_linger");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_nodelay", setsockopt_nodelay, NULL, "failed to add setsockopt_nodelay");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_ip_tos", setsockopt_ip_tos, NULL, "failed to add setsockopt_ip_tos");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_ip_tos", getsockopt_ip_tos, NULL, "failed to add getsockopt_ip_tos");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_event", setsockopt_sctp_event, NULL, "failed to add setsockopt_sctp_event");
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_status", getsockopt_sctp_status, NULL, "failed to add getsockopt_sctp_status");
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_peer_addr_info", getsockopt_peer_addr_info, NULL, "failed to add getsockopt_peer_addr_info");

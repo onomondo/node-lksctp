@@ -638,6 +638,57 @@ describe("socket", function () {
           }
         });
       });
+
+      it(`should mark both ends from the handshake on with the typeOfService option`, async () => {
+        const dscpOf = (tos) => tos >> 2;
+
+        await socketpairFactory.withSocketpair({
+          options: {
+            server: { socket: { typeOfService: 0x68 } },
+            client: { typeOfService: 0xb8 }
+          },
+          test: ({ server, client }) => {
+            // the accepted association is given the listener's TOS
+            assert.strictEqual(dscpOf(server.getTypeOfService()), 26);
+            assert.strictEqual(dscpOf(client.getTypeOfService()), 46);
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it(`should refuse a typeOfService that is not a TOS byte`, () => {
+        const lksctp = require("../lib/index.js");
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, typeOfService: 300 }), /between 0 and 255/);
+      });
+
+      it(`should support setTypeOfService and getTypeOfService`, async () => {
+        // The low two bits are ECN, which the kernel keeps as it has them (ECT(0) on an SCTP socket): compare the DSCP.
+        const dscpOf = (tos) => tos >> 2;
+
+        await socketpairFactory.withSocketpair({
+          test: ({ server, client }) => {
+            assert.strictEqual(dscpOf(client.getTypeOfService()), 0);
+
+            // AF31, the DSCP GSMA IR.34 gives signalling: 26 << 2
+            assert.strictEqual(client.setTypeOfService(0x68), client);
+            assert.strictEqual(dscpOf(client.getTypeOfService()), 26);
+
+            // EF
+            server.setTypeOfService(0xb8);
+            assert.strictEqual(dscpOf(server.getTypeOfService()), 46);
+
+            assert.throws(() => client.setTypeOfService(256), /between 0 and 255/);
+            assert.throws(() => client.setTypeOfService(-1), /between 0 and 255/);
+            assert.throws(() => client.setTypeOfService(1.5), /between 0 and 255/);
+            assert.throws(() => client.setTypeOfService("104"), /between 0 and 255/);
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
     });
   });
 });
