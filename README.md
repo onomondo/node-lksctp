@@ -68,6 +68,9 @@ options:
 - MIS [number] maximum number of input streams
 - OS [number] number of output streams
 - sack [Object] optional, socket option SCTP_DELAYED_SACK as defined in [RFC](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.19), set on the listening socket and inherited by every accepted association
+- timers [Object] optional, set on the listening socket and taken by every accepted association — RFC 9260 §16's protocol parameters, named and measured as the kernel's own defaults (the `net.sctp.*` sysctls): `rto_initial`, `rto_min`, `rto_max`, `hb_interval` (ms), `path_max_retrans`, `association_max_retrans`, `max_init_retransmits` (counts). Positive integers: 0 means "leave as it is" to the socket options they set (SCTP_RTOINFO, SCTP_ASSOCINFO, SCTP_PEER_ADDR_PARAMS, SCTP_INITMSG; `rto_max` also caps the INIT's backoff)
+- rcvbuf [number] optional SO_RCVBUF in bytes, over `net.core.rmem_default` (capped at `net.core.rmem_max`)
+- sndbuf [number] optional SO_SNDBUF in bytes, over `net.core.wmem_default` (capped at `net.core.wmem_max`)
 - typeOfService [number] optional TOS byte (DSCP in its upper six bits, 0–255) for every packet: set on the listening socket before `listen()`, so the INIT ACK and COOKIE ACK carry it, and on every accepted association before `'connection'` (Linux does not pass a listener's TOS on to it)
   - delay [number] `sack_delay` of socket option
   - freq [number] `sack_freq` of socket option
@@ -164,6 +167,14 @@ Like Node's [Net].
 Like Node's [Net]: sets the TOS byte (IP_TOS) of every packet the association sends from now on; `tos` is an integer
 0–255 with the DSCP in its upper six bits. Packets already sent, the handshake among them, keep what they had: to mark
 those too, pass `typeOfService` to `connect()` or `createServer()`.
+
+### `duplex`.getTimers() -> Object
+
+The protocol parameters the kernel holds for the socket, under the names `timers` takes.
+
+### `duplex`.getBufferSizes() -> { rcvbuf: number, sndbuf: number }
+
+SO_RCVBUF / SO_SNDBUF as the kernel reports them — double what was asked (socket(7)).
 
 ### `duplex`.getTypeOfService() -> number
 

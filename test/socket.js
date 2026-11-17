@@ -639,6 +639,56 @@ describe("socket", function () {
         });
       });
 
+      it(`should set the protocol parameters by their sysctl names, on both ends`, async () => {
+        const timers = {
+          rto_initial: 1000,
+          rto_min: 500,
+          rto_max: 4000,
+          hb_interval: 3000,
+          path_max_retrans: 2,
+          association_max_retrans: 3,
+          max_init_retransmits: 4
+        };
+
+        await socketpairFactory.withSocketpair({
+          options: { server: { socket: { timers } }, client: { timers } },
+          test: ({ server, client }) => {
+            assert.deepStrictEqual(client.getTimers(), timers);
+            // the accepted association starts from the listener's
+            const accepted = server.getTimers();
+            for (const key of ["rto_initial", "rto_min", "rto_max", "hb_interval", "path_max_retrans", "association_max_retrans"]) {
+              assert.strictEqual(accepted[key], timers[key], key);
+            }
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it(`should set the socket buffers`, async () => {
+        await socketpairFactory.withSocketpair({
+          options: { client: { rcvbuf: 65536, sndbuf: 65536 } },
+          test: ({ server, client }) => {
+            // the kernel reports double what it was asked (socket(7))
+            assert.deepStrictEqual(client.getBufferSizes(), { rcvbuf: 131072, sndbuf: 131072 });
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it(`should refuse timers it cannot set`, () => {
+        const lksctp = require("../lib/index.js");
+        const dial = (timers) => () => lksctp.connect({ host: "127.0.0.1", port: 1, timers });
+        assert.throws(dial({ rtoInitial: 1000 }), /not one of/);
+        assert.throws(dial({ hb_interval: 0 }), /positive integer/);
+        assert.throws(dial({ rto_min: 5000, rto_max: 4000 }), /must not exceed/);
+        assert.throws(dial({ rto_initial: 100, rto_min: 500 }), /must lie between/);
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, rcvbuf: -1 }), /positive integer/);
+      });
+
       it(`should mark both ends from the handshake on with the typeOfService option`, async () => {
         const dscpOf = (tos) => tos >> 2;
 
