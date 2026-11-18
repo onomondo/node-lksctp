@@ -741,6 +741,48 @@ describe("socket", function () {
       });
     });
 
+    describe("messages larger than a receive", () => {
+      // A message the receive window cannot hold whole is handed up in parts (partial delivery, RFC 6458 8.1.21), and
+      // one larger than the buffer a receive reads into comes in several reads: either way only the last part carries
+      // MSG_EOR, and the message is to be given to the user whole.
+      for (const { size, rcvbuf } of [
+        { size: 64 * 1024, rcvbuf: 32768 },
+        { size: 300 * 1024, rcvbuf: 32768 },
+        { size: 200 * 1024, rcvbuf: undefined }
+      ]) {
+        it(`should give a ${size >> 10} KB message whole${rcvbuf ? ` to a ${rcvbuf >> 10} KB receive buffer` : ""}`, async function () {
+          this.timeout(15000);
+          await socketpairFactory.withSocketpair({
+            options: { server: { socket: rcvbuf ? { rcvbuf } : {} } },
+            test: async ({ server, client }) => {
+              const message = Buffer.alloc(size);
+              for (let i = 0; i < size; i += 1) {
+                message[i] = (i * 7) & 0xff;
+              }
+              message.sid = 1;
+              message.ppid = 46;
+              const received = [];
+              server.on("data", (data) => received.push(data));
+              client.write(message);
+              client.write(Buffer.from("after"));
+              const until = Date.now() + 10000;
+              while (received.length < 2 && Date.now() < until) {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+              assert.strictEqual(received.length, 2);
+              assert.ok(received[0].equals(message), "the message arrived altered");
+              assert.strictEqual(received[0].sid, 1);
+              assert.strictEqual(received[0].ppid, 46);
+              assert.strictEqual(String(received[1]), "after");
+
+              server.destroy();
+              client.destroy();
+            }
+          });
+        });
+      }
+    });
+
     describe("chunk authentication (RFC 4895)", () => {
       const fs = require("node:fs");
       const lksctp = require("../lib/index.js");
