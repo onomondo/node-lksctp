@@ -740,5 +740,256 @@ describe("socket", function () {
         });
       });
     });
+
+    describe("chunk authentication (RFC 4895)", () => {
+      const fs = require("node:fs");
+      const lksctp = require("../lib/index.js");
+
+      // the host's default for sockets that do not ask: AUTH on for every SCTP socket when 1
+      const hostAuthEnabled = () => {
+        try {
+          return fs.readFileSync("/proc/sys/net/sctp/auth_enable", "utf8").trim() === "1";
+        } catch {
+          return false;
+        }
+      };
+
+      const nextMessage = (socket, ms) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(undefined), ms);
+        socket.once("data", (data) => {
+          clearTimeout(timer);
+          resolve(data);
+        });
+      });
+
+      // a listener and one client with the options given; resolves { server, client, connection } or the error/drop
+      const pair = ({ serverOptions, clientOptions }) => new Promise((resolve) => {
+        const server = lksctp.createServer(serverOptions);
+        const outcome = { server };
+        const done = (key, value) => {
+          if (outcome.done) {
+            return;
+          }
+          outcome.done = true;
+          outcome[key] = value;
+          resolve(outcome);
+        };
+        server.on("connection", (connection) => {
+          outcome.connection = connection;
+          if (outcome.client) {
+            done("ok", true);
+          }
+        });
+        server.on("drop", (info) => done("drop", info));
+        server.listen({ host: "127.0.0.1", port: 0 }, () => {
+          const client = lksctp.connect({ host: "127.0.0.1", port: server.address().port, ...clientOptions });
+          client.on("connect", () => {
+            outcome.client = client;
+            if (outcome.connection) {
+              done("ok", true);
+            }
+          });
+          client.on("error", (error) => done("clientError", error));
+        });
+        setTimeout(() => done("timeout", true), 3000);
+      });
+
+      const close = ({ server, client, connection }) => {
+        connection?.destroy();
+        client?.destroy();
+        server.close();
+      };
+
+      it("should negotiate authentication when both ends ask for it", async () => {
+        await socketpairFactory.withSocketpair({
+          options: {
+            server: { socket: { auth: { chunks: [0x00, 0xc0] } } },
+            client: { auth: { chunks: [0x00] } }
+          },
+          test: ({ server, client }) => {
+            assert.strictEqual(client.authNegotiated, true);
+            assert.strictEqual(server.authNegotiated, true);
+            // what each end asked the other to authenticate
+            assert.deepStrictEqual(client.getPeerAuthChunks(), [0x00, 0xc0]);
+            assert.deepStrictEqual(server.getPeerAuthChunks(), [0x00]);
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it("should not authenticate when neither end asks", async function () {
+        if (hostAuthEnabled()) {
+          this.skip();
+        }
+        await socketpairFactory.withSocketpair({
+          test: ({ server, client }) => {
+            assert.strictEqual(client.authNegotiated, false);
+            assert.strictEqual(client.getPeerAuthChunks(), undefined);
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it("should carry DATA under a shared key and discard it under a different one", async () => {
+        await socketpairFactory.withSocketpair({
+          options: { server: { socket: { auth: {} } }, client: { auth: {} } },
+          test: async ({ server, client }) => {
+            const key = Buffer.alloc(64, 0x5a);
+            client.setAuthKey(1, key).setActiveAuthKey(1);
+            server.setAuthKey(1, key).setActiveAuthKey(1);
+            client.deleteAuthKey(0);
+            server.deleteAuthKey(0);
+            assert.throws(() => client.deleteAuthKey(1), /EINVAL/); // the active key
+            assert.throws(() => client.setAuthKey(70000, key), /0-65535/);
+
+            const arrived = nextMessage(server, 1000);
+            client.write(Buffer.from("under key 1"));
+            assert.strictEqual(String(await arrived), "under key 1");
+
+            // RFC 4895 6.3: a receiver that does not hold the key the sender signs with discards the DATA silently
+            client.setAuthKey(2, Buffer.alloc(64, 0xa5)).setActiveAuthKey(2);
+            const lost = nextMessage(server, 700);
+            client.write(Buffer.from("under key 2"));
+            assert.strictEqual(await lost, undefined);
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it("should refuse a peer that does not authenticate when auth is required — client side", async function () {
+        if (hostAuthEnabled()) {
+          this.skip();
+        }
+        const outcome = await pair({ serverOptions: {}, clientOptions: { auth: {} } });
+        assert.ok(outcome.clientError, `expected an error, got ${Object.keys(outcome)}`);
+        assert.match(outcome.clientError.message, /SCTP-AUTH required/);
+        close(outcome);
+      });
+
+      it("should refuse a peer that does not authenticate when auth is required — server side", async function () {
+        if (hostAuthEnabled()) {
+          this.skip();
+        }
+        const outcome = await pair({ serverOptions: { auth: {} }, clientOptions: {} });
+        assert.ok(outcome.drop, `expected 'drop', got ${Object.keys(outcome)}`);
+        assert.match(outcome.drop.reason, /SCTP-AUTH required/);
+        assert.strictEqual(outcome.drop.remoteAddress, "127.0.0.1");
+        assert.strictEqual(outcome.connection, undefined);
+        close(outcome);
+      });
+
+      it("should take a peer that does not authenticate when auth is not required", async function () {
+        if (hostAuthEnabled()) {
+          this.skip();
+        }
+        const outcome = await pair({ serverOptions: {}, clientOptions: { auth: { required: false } } });
+        assert.ok(outcome.ok, `expected a connection, got ${Object.keys(outcome)}`);
+        assert.strictEqual(outcome.client.authNegotiated, false);
+        close(outcome);
+      });
+
+      it("should refuse auth options it cannot set", () => {
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: 1 }), /auth must be an object/);
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: { chunks: [256] } }), /0-255/);
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: { required: "yes" } }), /boolean/);
+      });
+    });
+
+    describe("senderDry (SCTP_SENDER_DRY_EVENT)", () => {
+      const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const settled = (promise) => {
+        const state = { done: false };
+        const done = () => {
+          state.done = true;
+        };
+        promise.then(done, done);
+        return state;
+      };
+
+      // The event comes in the receive queue with the data. A socket whose buffer is full stops reading, and an event
+      // the kernel queued behind what it holds waits there; read after more was written, it must not resolve a later
+      // senderDry().
+      it("should not be resolved by an event queued before what it waits for was written", async function () {
+        // the kernel opens a 32 KB receive window slowly: some 2 s for the 256 KB below
+        this.timeout(15000);
+        await socketpairFactory.withSocketpair({
+          options: {
+            // the server takes little: what the client sends next stays unacknowledged until the server is read
+            server: { socket: { rcvbuf: 32768 } },
+            // the client holds little: past 1 KB in its buffer it stops reading
+            client: { sndbuf: 4 << 20, highWaterMark: 1024 }
+          },
+          test: async ({ server, client }) => {
+            // fill the client's buffer, so the rest waits in its kernel's receive queue, unread
+            for (let i = 0; i < 8; i += 1) {
+              server.write(Buffer.alloc(8192, i));
+            }
+            await delay(200);
+
+            // nothing in flight: the kernel queues the event at once, behind the data the client does not read
+            const first = settled(client.senderDry());
+            await delay(100);
+            assert.strictEqual(first.done, false, "the event was read past a full buffer");
+
+            // messages smaller than the server's receive buffer, so each arrives whole
+            for (let i = 0; i < 16; i += 1) {
+              client.write(Buffer.alloc(16384, i));
+            }
+            await delay(200);
+            const second = client.senderDry();
+            const secondState = settled(second);
+
+            // the client reads now, and the event from before the 256 KB with it
+            client.on("data", () => {});
+            await delay(500);
+            assert.strictEqual(secondState.done, false, "senderDry resolved with 256 KB unacknowledged");
+
+            server.on("data", () => {});
+            await Promise.race([second, delay(10000).then(() => assert.fail("senderDry did not resolve after the peer read"))]);
+            assert.strictEqual(first.done, true);
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
+
+      it("should resolve at once when nothing is in flight, and after what was written is acknowledged", async () => {
+        await socketpairFactory.withSocketpair({
+          test: async ({ server, client }) => {
+            const received = [];
+            server.on("data", (data) => received.push(data));
+            client.on("data", () => {});
+
+            const idle = Date.now();
+            await client.senderDry();
+            assert.ok(Date.now() - idle < 500, "idle senderDry took too long");
+
+            const written = [];
+            for (let i = 0; i < 200; i += 1) {
+              client.write(Buffer.alloc(1000, i), () => written.push(i));
+            }
+            await client.senderDry();
+            // everything written went out and was acknowledged: every write callback ran, the peer's kernel has it all
+            assert.strictEqual(written.length, 200);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            assert.strictEqual(received.length, 200);
+
+            // again, and two at once
+            client.write(Buffer.from("once more"));
+            await Promise.all([client.senderDry(), client.senderDry()]);
+
+            server.destroy();
+            client.destroy();
+            await assert.rejects(client.senderDry(), /after destroy/);
+          }
+        });
+      });
+    });
   });
 });

@@ -72,6 +72,7 @@ options:
 - rcvbuf [number] optional SO_RCVBUF in bytes, over `net.core.rmem_default` (capped at `net.core.rmem_max`)
 - sndbuf [number] optional SO_SNDBUF in bytes, over `net.core.wmem_default` (capped at `net.core.wmem_max`)
 - typeOfService [number] optional TOS byte (DSCP in its upper six bits, 0–255) for every packet: set on the listening socket before `listen()`, so the INIT ACK and COOKIE ACK carry it, and on every accepted association before `'connection'` (Linux does not pass a listener's TOS on to it)
+- auth [Object] optional chunk authentication ([RFC 4895](https://datatracker.ietf.org/doc/html/rfc4895)) for every accepted association — see `connect()`. With `required`, an association whose peer does not authenticate is aborted before `'connection'` and the server emits `'drop'`
   - delay [number] `sack_delay` of socket option
   - freq [number] `sack_freq` of socket option
 
@@ -149,6 +150,10 @@ options:
 - sack [Object] optional, socket option SCTP_DELAYED_SACK as defined in [RFC](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.19)
   - delay [number] `sack_delay` of socket option
   - freq [number] `sack_freq` of socket option
+- auth [Object] optional chunk authentication ([RFC 4895](https://datatracker.ietf.org/doc/html/rfc4895)), switched on for this socket alone (SCTP_AUTH_SUPPORTED, Linux 5.1+), whatever `net.sctp.auth_enable` says; on older kernels that sysctl must be 1
+  - chunks [number[]] chunk types the peer must send authenticated (SCTP_AUTH_CHUNK), default `[0]` (DATA). DTLS over SCTP ([RFC 6083](https://datatracker.ietf.org/doc/html/rfc6083) §4.5) takes DATA and FORWARD-TSN: `[0x00, 0xc0]`
+  - hmacs [number[]] HMAC identifiers asked of the peer, in order of preference (SCTP_HMAC_IDENT): SHA-1 `1` must be among them, SHA-256 is `3`; default the kernel's
+  - required [boolean] default `true`: a peer that does not take part in authentication is refused — the association is aborted and `'error'` is raised instead of `'connect'`
 
 ### `duplex`.write(data[, encoding][, callback])
 
@@ -180,6 +185,41 @@ SO_RCVBUF / SO_SNDBUF as the kernel reports them — double what was asked (sock
 
 Like Node's [Net]: the socket's TOS byte as the kernel holds it. Its two low bits are ECN, which Linux SCTP sets to
 ECT(0) itself and keeps when the TOS is set.
+
+### `duplex`.setAuthKey(id, key) -> `duplex`
+
+Sets the endpoint-pair shared key with Shared Key Identifier `id` (0–65535): adds it or replaces it (SCTP_AUTH_KEY,
+[RFC 6458](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.20)). The kernel derives the association key from it
+and both ends' RANDOM. It is used for sending once made active. Key 0, empty, is there from the start.
+
+### `duplex`.setActiveAuthKey(id) -> `duplex`
+
+Makes `id` the key this end signs with (SCTP_AUTH_ACTIVE_KEY).
+
+### `duplex`.deleteAuthKey(id) -> `duplex`
+
+Forgets a key (SCTP_AUTH_DELETE_KEY); the active one cannot be deleted (EINVAL).
+
+The three throw on failure, and match `@onomondo/node-sctp`'s methods of the same names, so a DTLS over SCTP layer can
+run on either. In DTLS over SCTP the key is the TLS exporter's output (RFC 6083 §4.8).
+
+### Field `duplex`.authNegotiated [boolean]
+
+Whether chunk authentication is in force on the association: both ends sent RANDOM, CHUNKS and HMAC-ALGO.
+
+### `duplex`.getPeerAuthChunks() -> number[] | undefined
+
+The chunk types the peer takes only authenticated (SCTP_PEER_AUTH_CHUNKS); `undefined` when it does not authenticate.
+
+### `duplex`.senderDry() -> Promise
+
+Resolves once everything written so far has gone to the kernel and been acknowledged by the peer — the
+SCTP_SENDER_DRY_EVENT of [RFC 6458](https://datatracker.ietf.org/doc/html/rfc6458#section-6.1.9), which DTLS over SCTP
+waits for before a ChangeCipherSpec (RFC 6083 §4.7). The event is subscribed only while someone waits: subscribing when
+nothing is in flight brings it at once (RFC 6458 §6.1.9), and left on it would come after every SACK that empties the
+queue. The event only wakes the check — one queued while the socket was not read can be read after more was written —
+and what decides is what the socket still holds, SO_MEMINFO's WMEM_QUEUED. Like every notification the event is read
+with the data, so a socket nobody reads from does not learn it. Rejects when the socket is destroyed.
 
 ### `duplex`.status()
 
@@ -258,6 +298,13 @@ Raised once the socket is bound. As in [Net], it is emitted asynchronously (on t
 ### Event `server` - "error"
 
 Raised when the socket cannot be created or bound, or when `accept()` fails. The socket is closed first. As in [Net], the event is emitted asynchronously (on the next microtask), so a failed bind does not throw out of `listen()`, and a handler attached after the call still receives it. That includes `events.once(server, "listening")`, which rejects. Arguments that are invalid on their own, such as a bad port or an IPv6 host, still throw from `listen()`, as in [Net].
+
+### Event `server` - "drop"
+
+- info [Object] `{ remoteAddress, remotePort, remoteFamily, reason }`
+
+Raised for an accepted association the server turned away before `'connection'`: with `auth` required, a peer that does
+not authenticate. As net.Server's "drop".
 
 ### Event `server` - "close"
 
