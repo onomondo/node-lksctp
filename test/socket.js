@@ -741,6 +741,62 @@ describe("socket", function () {
       });
     });
 
+    describe("a socket nobody reads from", () => {
+      // As net.Socket: it reads into its buffer from the start, up to highWaterMark, so it learns what the peer did —
+      // data, an end, an abort — without a 'data' listener.
+      const lksctp = require("../lib/index.js");
+
+      const unreadPair = () => new Promise((resolve, reject) => {
+        const server = lksctp.createServer();
+        let client = undefined;
+        server.on("connection", (conn) => resolve({ server, conn, client }));
+        server.listen({ host: "127.0.0.1", port: 0 }, () => {
+          client = lksctp.connect({ host: "127.0.0.1", port: server.address().port });
+          client.on("error", () => {});
+        });
+        setTimeout(() => reject(Error("no connection")), 3000).unref();
+      });
+
+      const learns = (socket, ms = 2000) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), ms);
+        socket.on("close", () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+
+      it("should learn that the peer aborted — client", async () => {
+        const { server, conn, client } = await unreadPair();
+        const closed = learns(client);
+        conn.destroy();
+        assert.strictEqual(await closed, true, "the client did not learn the abort");
+        server.close();
+      });
+
+      it("should learn that the peer aborted — accepted socket", async () => {
+        const { server, conn, client } = await unreadPair();
+        conn.on("error", () => {});
+        const closed = learns(conn);
+        client.destroy();
+        assert.strictEqual(await closed, true, "the accepted socket did not learn the abort");
+        server.close();
+      });
+
+      it("should hold what the peer sent in its buffer", async () => {
+        const { server, conn, client } = await unreadPair();
+        conn.write(Buffer.from("unread"));
+        const until = Date.now() + 2000;
+        while (client.readableLength === 0 && Date.now() < until) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        assert.strictEqual(client.readableLength, 6);
+        assert.strictEqual(String(client.read()), "unread");
+        conn.destroy();
+        client.destroy();
+        server.close();
+      });
+    });
+
     describe("messages larger than a receive", () => {
       // A message the receive window cannot hold whole is handed up in parts (partial delivery, RFC 6458 8.1.21), and
       // one larger than the buffer a receive reads into comes in several reads: either way only the last part carries
@@ -825,6 +881,7 @@ describe("socket", function () {
         server.on("drop", (info) => done("drop", info));
         server.listen({ host: "127.0.0.1", port: 0 }, () => {
           const client = lksctp.connect({ host: "127.0.0.1", port: server.address().port, ...clientOptions });
+          outcome.socket = client;
           client.on("connect", () => {
             outcome.client = client;
             if (outcome.connection) {
@@ -833,12 +890,12 @@ describe("socket", function () {
           });
           client.on("error", (error) => done("clientError", error));
         });
-        setTimeout(() => done("timeout", true), 3000);
+        setTimeout(() => done("timeout", true), 3000).unref();
       });
 
-      const close = ({ server, client, connection }) => {
+      const close = ({ server, socket, connection }) => {
         connection?.destroy();
-        client?.destroy();
+        socket?.destroy();
         server.close();
       };
 
@@ -992,7 +1049,12 @@ describe("socket", function () {
             assert.strictEqual(secondState.done, false, "senderDry resolved with 256 KB unacknowledged");
 
             server.on("data", () => {});
-            await Promise.race([second, delay(10000).then(() => assert.fail("senderDry did not resolve after the peer read"))]);
+            let timer = undefined;
+            const late = new Promise((resolve, reject) => {
+              timer = setTimeout(() => reject(Error("senderDry did not resolve after the peer read")), 10000);
+            });
+            await Promise.race([second, late]);
+            clearTimeout(timer);
             assert.strictEqual(first.done, true);
 
             server.destroy();

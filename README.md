@@ -42,6 +42,21 @@ RUN make -j $(nproc)
 RUN make install
 ```
 
+## Upgrading from 0.2 / 0.3
+
+- **A failed `listen()` is an `'error'` event, no longer a throw** (0.4, as net.Server). A bind that fails — an address
+  the host does not have yet, a port in use — used to throw out of `listen()` when the server had no `'error'`
+  listener, so a `try { server.listen(...) } catch { retry }` caught it. Now `listen()` returns, and the error comes on
+  the next microtask: a server without an `'error'` listener ends the process, like a net.Server. Listen for `'error'`
+  on every server, and retry from there.
+- **SCTP_SENDER_DRY_EVENT is no longer always subscribed** (0.5): it comes as `'notification'` only while
+  `senderDry()` waits. Every other notification is as before.
+- **A socket reads from the start, as net.Socket does** (0.5): right after `'connect'`, and an accepted one at once, it
+  reads into its buffer up to `highWaterMark` whether or not anyone listens for `'data'`. Before, one nobody read from
+  never learnt that the peer ended or aborted the association, and kept the process alive.
+- **A message larger than a receive no longer throws** (0.5): one over 128 KB, or one the receive window cannot hold
+  whole (partial delivery), used to end the process with "missing MSG_EOR"; it is now given whole.
+
 ## Documentation
 
 The API follows the Node.js [Net] API. The differences are listed below.
@@ -219,7 +234,8 @@ waits for before a ChangeCipherSpec (RFC 6083 §4.7). The event is subscribed on
 nothing is in flight brings it at once (RFC 6458 §6.1.9), and left on it would come after every SACK that empties the
 queue. The event only wakes the check — one queued while the socket was not read can be read after more was written —
 and what decides is what the socket still holds, SO_MEMINFO's WMEM_QUEUED. Like every notification the event is read
-with the data, so a socket nobody reads from does not learn it. Rejects when the socket is destroyed.
+with the data: a socket reads by itself until its buffer holds highWaterMark, as net.Socket does, so only one the user
+paused, or one whose buffer is full and nobody reads, learns it late. Rejects when the socket is destroyed.
 
 ### `duplex`.status()
 
