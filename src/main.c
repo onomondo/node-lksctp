@@ -397,7 +397,21 @@ struct native_poll_handle {
   uv_poll_t uv_poll_handle;
   napi_env env;
   napi_ref js_poll_callback_fn_ref;
+  // the callback is made through Node (napi_make_callback), not merely called: Node then runs the microtasks and
+  // process.nextTick callbacks the call queued before it returns — as it does after its own I/O callbacks
+  napi_async_context async_context;
+  int async_context_destroyed;
 };
+
+// close() may come from inside the callback, from the microtasks napi_make_callback runs before it returns: the
+// context is then destroyed under that call, which took copies of the ids and handles it needs before it began
+static void poll_handle_destroy_async_context(struct native_poll_handle* poll_handle) {
+  if (poll_handle->async_context_destroyed) {
+    return;
+  }
+  poll_handle->async_context_destroyed = 1;
+  napi_async_destroy(poll_handle->env, poll_handle->async_context);
+}
 
 static void poll_cb_with_handle_scope(struct native_poll_handle* poll_handle, int uv_status, int events) {
   napi_status status;
@@ -405,6 +419,7 @@ static void poll_cb_with_handle_scope(struct native_poll_handle* poll_handle, in
   napi_value js_callback_ret;
   napi_value js_arg;
   napi_value js_events;
+  napi_value js_global;
   napi_env env = poll_handle->env;
 
   status = napi_get_reference_value(env, poll_handle->js_poll_callback_fn_ref, &js_callback_fn);
@@ -420,8 +435,27 @@ static void poll_cb_with_handle_scope(struct native_poll_handle* poll_handle, in
   napi_helper_set_named_property_asserted(env, js_arg, "events", js_events);
   napi_helper_add_int32_field_asserted(env, js_arg, "status", uv_status);
 
-  status = napi_call_function(env, napi_helper_get_undefined(env), js_callback_fn, 1, &js_arg, &js_callback_ret);
+  // napi_call_function would leave what the callback queued to the next time Node itself closes a callback
+  // scope: two poll events in one turn of the loop then met with the first one's microtask still queued
+  // napi_make_callback takes an object for `this`, not undefined (napi_object_expected): the global one
+  status = napi_get_global(env, &js_global);
   if (status != napi_ok) {
+    abort_with_message("poll_cb_with_handle_scope: failed to get the global object");
+  }
+  status = napi_make_callback(env, poll_handle->async_context, js_global, js_callback_fn, 1, &js_arg, &js_callback_ret);
+  if (status == napi_pending_exception) {
+    // Below Node-API 10 (this addon builds for the default, 8) an environment that is stopping — process exit, a
+    // worker terminated — is reported as napi_pending_exception too, with no exception pending: nothing to raise then
+    bool is_exception_pending = false;
+    napi_is_exception_pending(env, &is_exception_pending);
+    if (is_exception_pending) {
+      napi_value js_exception;
+      napi_get_and_clear_last_exception(env, &js_exception);
+      napi_fatal_exception(env, js_exception);
+    }
+  } else if (status == napi_generic_failure) {
+    // an empty result with no exception caught: execution was terminated — nothing to do
+  } else if (status != napi_ok) {
     abort_with_message("poll_cb_with_handle_scope: failed to call callback function");
   }
 }
@@ -558,6 +592,7 @@ static napi_value poll_close(napi_env env, napi_callback_info info) {
 
   poll_handle->close_pending = 1;
   napi_delete_reference(poll_handle->env, poll_handle->js_poll_callback_fn_ref);
+  poll_handle_destroy_async_context(poll_handle);
 
   uv_close((uv_handle_t*) &poll_handle->uv_poll_handle, poll_handle_uv_close_cb);
 
@@ -581,6 +616,8 @@ static void poll_handle_maybe_free(struct native_poll_handle* poll_handle) {
 
   if (!poll_handle->closed) {
     fprintf(stderr, "poll_handle_maybe_free: poll handle not closed on garbage collection\n");
+
+    poll_handle_destroy_async_context(poll_handle);
 
     poll_handle->close_pending = 1;
     uv_close((uv_handle_t*) &poll_handle->uv_poll_handle, poll_handle_uv_close_cb);
@@ -642,6 +679,19 @@ static napi_value create_poller(napi_env env, napi_callback_info info) {
   poll_handle->uv_poll_handle.data = poll_handle;
   poll_handle->env = env;
   poll_handle->js_poll_callback_fn_ref = napi_helper_create_reference_asserted(env, js_poll_callback_fn, 1, "failed to create reference to callback function");
+
+  // no resource object: one given would be held by the context, and the poll handle never collected unclosed
+  {
+    napi_value js_resource_name;
+    status = napi_create_string_utf8(env, "lksctp:poller", NAPI_AUTO_LENGTH, &js_resource_name);
+    if (status != napi_ok) {
+      abort_with_message("create_poller: failed to create async resource name");
+    }
+    status = napi_async_init(env, NULL, js_resource_name, &poll_handle->async_context);
+    if (status != napi_ok) {
+      abort_with_message("create_poller: failed to init async context");
+    }
+  }
 
   napi_helper_add_function_field_asserted(env, js_poll_handle, "start", poll_start, poll_handle, "failed to add start function");
   napi_helper_add_function_field_asserted(env, js_poll_handle, "stop", poll_stop, poll_handle, "failed to add stop function");
