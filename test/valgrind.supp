@@ -34,3 +34,14 @@
    fun:ossl_load_builtin_compressions
    ...
 }
+
+# Node 26's V8 generating code (the Assembler, the Maglev compiler, the isolate's start) branches on bits of its
+# own buffers that valgrind never saw written — hundreds of "Conditional jump or move depends on uninitialised
+# value(s)", every one with a V8 frame on top and no lksctp frame in its stack, the same with and without lksctp's
+# own code changing; none under Node 22 or 24. Only those: an uninitialised value lksctp hands to Node would show
+# lksctp's or N-API's frame on top.
+{
+   Node 26 V8 code generation
+   Memcheck:Cond
+   fun:_ZN2v88internal*
+}
