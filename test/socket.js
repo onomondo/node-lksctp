@@ -857,9 +857,14 @@ describe("socket", function () {
       ]) {
         it(`should give a ${size >> 10} KB message whole${rcvbuf ? ` to a ${rcvbuf >> 10} KB receive buffer` : ""}`, async function () {
           this.timeout(15000);
+          // The kernel takes a message only whole into the sender's buffer (larger than SO_SNDBUF is EMSGSIZE), so the
+          // sender asks for one that holds it; it gets double what it asks, capped at net.core.wmem_max (socket(7)).
           await socketpairFactory.withSocketpair({
-            options: { server: { socket: rcvbuf ? { rcvbuf } : {} } },
+            options: { server: { socket: rcvbuf ? { rcvbuf } : {} }, client: { sndbuf: size } },
             test: async ({ server, client }) => {
+              if (client.getBufferSizes().sndbuf < size) {
+                this.skip(); // net.core.wmem_max is too small here for a buffer that holds the message
+              }
               const message = Buffer.alloc(size);
               for (let i = 0; i < size; i += 1) {
                 message[i] = (i * 7) & 0xff;
@@ -886,6 +891,20 @@ describe("socket", function () {
           });
         });
       }
+    });
+
+    it("should say why a message larger than the send buffer is refused", async () => {
+      await socketpairFactory.withSocketpair({
+        options: { client: { sndbuf: 32768 } },
+        test: async ({ client }) => {
+          const { sndbuf } = client.getBufferSizes();
+          const failed = new Promise((resolve) => client.once("error", resolve));
+          client.write(Buffer.alloc(sndbuf + 1));
+          const error = await failed;
+          assert.strictEqual(error.code, "EMSGSIZE");
+          assert.match(error.message, new RegExp(`Message too long — a message of ${sndbuf + 1} bytes, .*SO_SNDBUF ${sndbuf} bytes`));
+        }
+      });
     });
 
     describe("chunk authentication (RFC 4895)", () => {
