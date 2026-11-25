@@ -471,6 +471,24 @@ napi_value setsockopt_buffer_sizes(napi_env env, napi_callback_info info) {
   return napi_helper_create_errno_result_asserted(env, 0);
 }
 
+napi_value setsockopt_reuseport(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  int value;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_reuseport: fd must be provided as number");
+  value = napi_helper_require_named_int32_asserted(env, js_args_obj, "value", "setsockopt_reuseport: value must be provided as number");
+
+  if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &value, sizeof(value)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  return napi_helper_create_errno_result_asserted(env, 0);
+}
+
 napi_value getsockopt_buffer_sizes(napi_env env, napi_callback_info info) {
   int32_t fd;
   napi_value js_args_obj;
@@ -1755,6 +1773,7 @@ NAPI_MODULE_INIT() {
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_initmsg", getsockopt_sctp_initmsg, NULL, "failed to add getsockopt_sctp_initmsg");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_buffer_sizes", setsockopt_buffer_sizes, NULL, "failed to add setsockopt_buffer_sizes");
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_buffer_sizes", getsockopt_buffer_sizes, NULL, "failed to add getsockopt_buffer_sizes");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_reuseport", setsockopt_reuseport, NULL, "failed to add setsockopt_reuseport");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_ip_tos", setsockopt_ip_tos, NULL, "failed to add setsockopt_ip_tos");
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_ip_tos", getsockopt_ip_tos, NULL, "failed to add getsockopt_ip_tos");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_event", setsockopt_sctp_event, NULL, "failed to add setsockopt_sctp_event");

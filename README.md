@@ -86,6 +86,7 @@ options:
 - timers [Object] optional, set on the listening socket and taken by every accepted association — RFC 9260 §16's protocol parameters, named and measured as the kernel's own defaults (the `net.sctp.*` sysctls): `rto_initial`, `rto_min`, `rto_max`, `hb_interval` (ms), `path_max_retrans`, `association_max_retrans`, `max_init_retransmits` (counts). Positive integers: 0 means "leave as it is" to the socket options they set (SCTP_RTOINFO, SCTP_ASSOCINFO, SCTP_PEER_ADDR_PARAMS, SCTP_INITMSG; `rto_max` also caps the INIT's backoff)
 - rcvbuf [number] optional SO_RCVBUF in bytes, over `net.core.rmem_default` (capped at `net.core.rmem_max`)
 - sndbuf [number] optional SO_SNDBUF in bytes, over `net.core.wmem_default` (capped at `net.core.wmem_max`)
+- reusePort [boolean] optional SO_REUSEPORT before the bind, as [Net]'s `listen()` option: a listening socket and a socket that dials, both with it, share one local address and port — so an association can be dialled from the port a server listens on, as X2 asks (TS 36.422 §7: the IANA port is the source port too). Two such ends dialling each other at once get one association, the kernel's of the crossing INITs (RFC 9260 §5.2.1); dialling a pair that has its association already is refused with `EADDRNOTAVAIL`
 - typeOfService [number] optional TOS byte (DSCP in its upper six bits, 0–255) for every packet: set on the listening socket before `listen()`, so the INIT ACK and COOKIE ACK carry it, and on every accepted association before `'connection'` (Linux does not pass a listener's TOS on to it)
 - auth [Object] optional chunk authentication ([RFC 4895](https://datatracker.ietf.org/doc/html/rfc4895)) for every accepted association — see `connect()`. With `required`, an association whose peer does not authenticate is aborted before `'connection'` and the server emits `'drop'`
   - delay [number] `sack_delay` of socket option
@@ -117,6 +118,7 @@ options:
 - ~~ipv6Only~~
 - ~~path~~
 - port [number] local port to bind to, required (`0` for an ephemeral one)
+- reusePort [boolean] optional SO_REUSEPORT on the listening socket, as `createServer()`'s option of that name (either will do)
 - ~~readableAll~~
 - ~~signal~~
 - ~~writableAll~~
@@ -156,6 +158,7 @@ options:
 - remoteAddresses [string[]] remote IP addresses to connect to (not allowed together with host)
 - port [number] remote port to connect to
 - localPort [number] optional local port to bind to
+- reusePort [boolean] optional SO_REUSEPORT before the bind — `localPort` may then be one a server with `reusePort` listens on (see `createServer()`)
 - localAddress [string] optional local IP address to bind to
 - localAddresses [string[]] optional list of local addresses to bind to (not allowed together with localAddress)
 - highWaterMark [number] (see Node's [Net])

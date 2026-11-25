@@ -679,6 +679,55 @@ describe("socket", function () {
         });
       });
 
+      it(`should dial from the port it listens on with reusePort, and refuse a second association on that pair`, async () => {
+        const lksctp = require("../lib/index.js");
+        // the kernel picks the port for the first server; every socket after it takes that one
+        let port = 0;
+        const listening = (host, options) => new Promise((resolve, reject) => {
+          const server = lksctp.createServer(options);
+          server.once("error", reject);
+          server.listen({ host, port, ...(options.listen || {}) }, () => resolve(server));
+        });
+        const dialled = (options) => new Promise((resolve) => {
+          const socket = lksctp.connect({ port, ...options });
+          socket.once("connect", () => resolve({ socket }));
+          socket.once("error", (error) => resolve({ error }));
+        });
+
+        // Without it the port a server holds is the server's own.
+        const alone = await listening("127.0.0.1", {});
+        port = alone.address().port;
+        const refused = await dialled({ host: "127.0.0.2", localAddress: "127.0.0.1", localPort: port });
+        assert.ok(doesErrorRelateToCode({ error: refused.error, code: "EADDRINUSE" }), String(refused.error));
+        alone.close();
+
+        // With it on both, an end dials from its listening port, and the far server sees that port.
+        const a = await listening("127.0.0.1", { reusePort: true });
+        const b = await listening("127.0.0.2", { listen: { reusePort: true } });
+        const accepted = new Promise((resolve) => b.once("connection", resolve));
+        const out = await dialled({ host: "127.0.0.2", localAddress: "127.0.0.1", localPort: port, reusePort: true });
+        assert.strictEqual(out.error, undefined, String(out.error));
+        const there = await accepted;
+        assert.strictEqual(there.remotePort, port);
+
+        // The pair has its association: dialling it back is refused, and the one there carries on.
+        const back = await dialled({ host: "127.0.0.1", localAddress: "127.0.0.2", localPort: port, reusePort: true });
+        assert.strictEqual(back.error?.code, "EADDRNOTAVAIL", String(back.error));
+        const received = new Promise((resolve) => there.once("data", resolve));
+        out.socket.write(Buffer.from("ping"));
+        assert.strictEqual(Buffer.from(await received).toString(), "ping");
+
+        out.socket.destroy();
+        there.destroy();
+        a.close();
+        b.close();
+      });
+
+      it(`should refuse a reusePort that is not a boolean`, () => {
+        const lksctp = require("../lib/index.js");
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, reusePort: 1 }), /boolean/);
+      });
+
       it(`should refuse timers it cannot set`, () => {
         const lksctp = require("../lib/index.js");
         const dial = (timers) => () => lksctp.connect({ host: "127.0.0.1", port: 1, timers });
