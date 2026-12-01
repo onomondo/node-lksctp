@@ -1369,6 +1369,32 @@ describe("api", () => {
     });
   });
 
+  describe("a connect() that fails at once", () => {
+    const openDescriptors = () => nodeFs.readdirSync("/proc/self/fd").length;
+
+    const failure = (options) => new Promise((resolve) => {
+      const socket = lksctp.connect(options);
+      socket.once("connect", () => resolve(undefined));
+      socket.once("error", resolve);
+    });
+
+    it("should close its socket when the bind fails", async () => {
+      const before = openDescriptors();
+      // TEST-NET-1 (RFC 5737): an address no host here has
+      const error = await failure({ host: "127.0.0.1", port: 1, localAddress: "192.0.2.1" });
+      assert.strictEqual(error?.code, "EADDRNOTAVAIL", String(error));
+      assert.strictEqual(openDescriptors(), before);
+    });
+
+    it("should close its socket when the dial is refused at once", async () => {
+      const before = openDescriptors();
+      // a broadcast address: connectx() refuses it before anything is sent
+      const error = await failure({ host: "255.255.255.255", port: 1 });
+      assert.strictEqual(error?.code, "EINVAL", String(error));
+      assert.strictEqual(openDescriptors(), before);
+    });
+  });
+
   describe("options checked before the socket is made", () => {
     // refused after the socket was made — by native.js's assertions, or by a check that came too late — an option left
     // the socket open; and one too large for its field was cut down to fit
