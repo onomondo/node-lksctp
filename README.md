@@ -247,8 +247,7 @@ Makes key `id` the one this end signs with (SCTP_AUTH_ACTIVE_KEY).
 
 Removes key `id` (SCTP_AUTH_DELETE_KEY). The active key cannot be removed (`EINVAL`).
 
-These three methods throw on failure. They match the methods of the same names in `@onomondo/node-sctp`, so a DTLS
-over SCTP layer can run on either. In DTLS over SCTP the key comes from the TLS exporter (RFC 6083 §4.8).
+These three methods throw on failure. In DTLS over SCTP the key comes from the TLS exporter (RFC 6083 §4.8).
 
 ### Field `duplex`.authNegotiated [boolean]
 
