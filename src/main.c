@@ -12,7 +12,9 @@
 
 #include <sys/socket.h>
 #include <netinet/sctp.h>
+#include <linux/sock_diag.h>
 #include <arpa/inet.h>
+#include <netinet/in.h>
 
 #include <unistd.h>
 
@@ -71,8 +73,8 @@ napi_value getsockopt_sctp_status(napi_env env, napi_callback_info info) {
   napi_value js_result;
   napi_value js_info;
   napi_status status;
-  struct sctp_info sctpi;
-  socklen_t sctpi_len = sizeof(sctpi);
+  struct sctp_status sstat = {0};
+  socklen_t sstat_len = sizeof(sstat);
 
   status = napi_helper_require_args_or_throw(env, info, 1, &js_args_obj);
   if (status != napi_ok) {
@@ -81,33 +83,31 @@ napi_value getsockopt_sctp_status(napi_env env, napi_callback_info info) {
 
   fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_status: fd must be provided as number");
 
-  rc = getsockopt(fd, IPPROTO_SCTP, SCTP_STATUS, &sctpi, &sctpi_len);
+  // SCTP_STATUS fills a struct sctp_status (RFC 6458 section 8.2.1). Until 1.0 the buffer was a struct sctp_info, whose
+  // first fields happen to lie where sctp_status has its own: the rest was read out of the primary path's address.
+  rc = getsockopt(fd, IPPROTO_SCTP, SCTP_STATUS, &sstat, &sstat_len);
   if (rc < 0) {
     return napi_helper_create_errno_result_asserted(env, errno);
   }
 
-  if (sctpi_len < offsetof(struct sctp_info, sctpi_isacks)) {
-    abort_with_message("getsockopt_sctp_status: unexpected length of sctp_info");
+  if (sstat_len < sizeof(sstat)) {
+    abort_with_message("getsockopt_sctp_status: unexpected length of sctp_status");
   }
 
   js_info = napi_helper_create_object_asserted(env);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_tag", sctpi.sctpi_tag);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_state", sctpi.sctpi_state);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_rwnd", sctpi.sctpi_rwnd);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_unackdata", sctpi.sctpi_unackdata);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_penddata", sctpi.sctpi_penddata);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_instrms", sctpi.sctpi_instrms);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_outstrms", sctpi.sctpi_outstrms);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_fragmentation_point", sctpi.sctpi_fragmentation_point);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_inqueue", sctpi.sctpi_inqueue);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_outqueue", sctpi.sctpi_outqueue);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_overall_error", sctpi.sctpi_overall_error);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_max_burst", sctpi.sctpi_max_burst);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_maxseg", sctpi.sctpi_maxseg);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_rwnd", sctpi.sctpi_peer_rwnd);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_tag", sctpi.sctpi_peer_tag);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_capable", sctpi.sctpi_peer_capable);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_sack", sctpi.sctpi_peer_sack);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_state", sstat.sstat_state);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_rwnd", sstat.sstat_rwnd);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_unackdata", sstat.sstat_unackdata);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_penddata", sstat.sstat_penddata);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_instrms", sstat.sstat_instrms);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_outstrms", sstat.sstat_outstrms);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_fragmentation_point", sstat.sstat_fragmentation_point);
+  napi_helper_set_named_property_asserted(env, js_info, "spinfo_address", napi_helper_create_buffer_copy_asserted(env, &sstat.sstat_primary.spinfo_address, sizeof(sstat.sstat_primary.spinfo_address), "getsockopt_sctp_status: failed to create buffer"));
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_state", sstat.sstat_primary.spinfo_state);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_cwnd", sstat.sstat_primary.spinfo_cwnd);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_srtt", sstat.sstat_primary.spinfo_srtt);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_rto", sstat.sstat_primary.spinfo_rto);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_mtu", sstat.sstat_primary.spinfo_mtu);
 
   js_result = napi_helper_create_object_asserted(env);
   napi_helper_add_int32_field_asserted(env, js_result, "errno", 0);
@@ -277,6 +277,299 @@ napi_value setsockopt_nodelay(napi_env env, napi_callback_info info) {
   return napi_helper_create_errno_result_asserted(env, errno_value);
 }
 
+// Protocol parameters of RFC 9260 §16 the kernel lets a socket set, for the associations it opens or accepts from then
+// on (on a listening socket they are the endpoint's defaults, which each accepted association starts from). Every
+// field 0 means "leave as it is" to the kernel — RFC 6458 §8.1.1, 8.1.2, 8.1.12 — so 0 is never a value here.
+
+// SCTP_RTOINFO (RFC 6458 8.1.1): RTO.Initial, RTO.Max, RTO.Min, in ms.
+napi_value setsockopt_sctp_rtoinfo(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  struct sctp_rtoinfo rtoinfo;
+
+  memset(&rtoinfo, 0, sizeof(rtoinfo));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_rtoinfo: fd must be provided as number");
+  rtoinfo.srto_initial = napi_helper_require_named_uint32_asserted(env, js_args_obj, "srto_initial", "setsockopt_sctp_rtoinfo: srto_initial must be provided as number");
+  rtoinfo.srto_max = napi_helper_require_named_uint32_asserted(env, js_args_obj, "srto_max", "setsockopt_sctp_rtoinfo: srto_max must be provided as number");
+  rtoinfo.srto_min = napi_helper_require_named_uint32_asserted(env, js_args_obj, "srto_min", "setsockopt_sctp_rtoinfo: srto_min must be provided as number");
+
+  if (setsockopt(fd, IPPROTO_SCTP, SCTP_RTOINFO, &rtoinfo, sizeof(rtoinfo)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  return napi_helper_create_errno_result_asserted(env, 0);
+}
+
+napi_value getsockopt_sctp_rtoinfo(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  struct sctp_rtoinfo rtoinfo;
+  socklen_t length = sizeof(rtoinfo);
+
+  memset(&rtoinfo, 0, sizeof(rtoinfo));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_rtoinfo: fd must be provided as number");
+  if (getsockopt(fd, IPPROTO_SCTP, SCTP_RTOINFO, &rtoinfo, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "srto_initial", (int32_t) rtoinfo.srto_initial);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "srto_max", (int32_t) rtoinfo.srto_max);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "srto_min", (int32_t) rtoinfo.srto_min);
+  return js_ret_obj;
+}
+
+// SCTP_ASSOCINFO (RFC 6458 8.1.2): Association.Max.Retrans; the other fields are the kernel's to report.
+napi_value setsockopt_sctp_associnfo(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  struct sctp_assocparams assocparams;
+
+  memset(&assocparams, 0, sizeof(assocparams));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_associnfo: fd must be provided as number");
+  assocparams.sasoc_asocmaxrxt = (uint16_t) napi_helper_require_named_uint32_asserted(env, js_args_obj, "sasoc_asocmaxrxt", "setsockopt_sctp_associnfo: sasoc_asocmaxrxt must be provided as number");
+
+  if (setsockopt(fd, IPPROTO_SCTP, SCTP_ASSOCINFO, &assocparams, sizeof(assocparams)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  return napi_helper_create_errno_result_asserted(env, 0);
+}
+
+napi_value getsockopt_sctp_associnfo(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  struct sctp_assocparams assocparams;
+  socklen_t length = sizeof(assocparams);
+
+  memset(&assocparams, 0, sizeof(assocparams));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_associnfo: fd must be provided as number");
+  if (getsockopt(fd, IPPROTO_SCTP, SCTP_ASSOCINFO, &assocparams, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "sasoc_asocmaxrxt", assocparams.sasoc_asocmaxrxt);
+  return js_ret_obj;
+}
+
+// SCTP_PEER_ADDR_PARAMS (RFC 6458 8.1.12) for every address of the peer (spp_address left empty): HB.interval with
+// heartbeats on, and Path.Max.Retrans.
+napi_value setsockopt_sctp_peer_addr_params(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  struct sctp_paddrparams paddrparams;
+
+  memset(&paddrparams, 0, sizeof(paddrparams));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_peer_addr_params: fd must be provided as number");
+  paddrparams.spp_hbinterval = napi_helper_require_named_uint32_asserted(env, js_args_obj, "spp_hbinterval", "setsockopt_sctp_peer_addr_params: spp_hbinterval must be provided as number");
+  paddrparams.spp_pathmaxrxt = (uint16_t) napi_helper_require_named_uint32_asserted(env, js_args_obj, "spp_pathmaxrxt", "setsockopt_sctp_peer_addr_params: spp_pathmaxrxt must be provided as number");
+  if (paddrparams.spp_hbinterval != 0) {
+    paddrparams.spp_flags = SPP_HB_ENABLE;
+  }
+
+  if (setsockopt(fd, IPPROTO_SCTP, SCTP_PEER_ADDR_PARAMS, &paddrparams, sizeof(paddrparams)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  return napi_helper_create_errno_result_asserted(env, 0);
+}
+
+napi_value getsockopt_sctp_peer_addr_params(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  struct sctp_paddrparams paddrparams;
+  socklen_t length = sizeof(paddrparams);
+
+  memset(&paddrparams, 0, sizeof(paddrparams));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_peer_addr_params: fd must be provided as number");
+  if (getsockopt(fd, IPPROTO_SCTP, SCTP_PEER_ADDR_PARAMS, &paddrparams, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "spp_hbinterval", (int32_t) paddrparams.spp_hbinterval);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "spp_pathmaxrxt", paddrparams.spp_pathmaxrxt);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "spp_flags", (int32_t) paddrparams.spp_flags);
+  return js_ret_obj;
+}
+
+// SCTP_INITMSG read back: Max.Init.Retransmits and the RTO cap of the INIT.
+napi_value getsockopt_sctp_initmsg(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  struct sctp_initmsg initmsg;
+  socklen_t length = sizeof(initmsg);
+
+  memset(&initmsg, 0, sizeof(initmsg));
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_initmsg: fd must be provided as number");
+  if (getsockopt(fd, IPPROTO_SCTP, SCTP_INITMSG, &initmsg, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "sinit_num_ostreams", initmsg.sinit_num_ostreams);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "sinit_max_instreams", initmsg.sinit_max_instreams);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "sinit_max_attempts", initmsg.sinit_max_attempts);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "sinit_max_init_timeo", initmsg.sinit_max_init_timeo);
+  return js_ret_obj;
+}
+
+// SO_RCVBUF / SO_SNDBUF: the socket's own buffer sizes, over net.core.rmem_default / wmem_default (bytes; the kernel
+// caps at rmem_max / wmem_max and reports double what it reserves for the payload, socket(7)). 0 leaves one as it is.
+napi_value setsockopt_buffer_sizes(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  int rcvbuf;
+  int sndbuf;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_buffer_sizes: fd must be provided as number");
+  rcvbuf = napi_helper_require_named_int32_asserted(env, js_args_obj, "rcvbuf", "setsockopt_buffer_sizes: rcvbuf must be provided as number");
+  sndbuf = napi_helper_require_named_int32_asserted(env, js_args_obj, "sndbuf", "setsockopt_buffer_sizes: sndbuf must be provided as number");
+
+  if (rcvbuf > 0 && setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  if (sndbuf > 0 && setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  return napi_helper_create_errno_result_asserted(env, 0);
+}
+
+napi_value setsockopt_reuseport(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  int value;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_reuseport: fd must be provided as number");
+  value = napi_helper_require_named_int32_asserted(env, js_args_obj, "value", "setsockopt_reuseport: value must be provided as number");
+
+  if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &value, sizeof(value)) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  return napi_helper_create_errno_result_asserted(env, 0);
+}
+
+napi_value getsockopt_buffer_sizes(napi_env env, napi_callback_info info) {
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  int rcvbuf = 0;
+  int sndbuf = 0;
+  socklen_t length = sizeof(int);
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_buffer_sizes: fd must be provided as number");
+  if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+  length = sizeof(int);
+  if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "rcvbuf", rcvbuf);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "sndbuf", sndbuf);
+  return js_ret_obj;
+}
+
+// IP_TOS — the whole TOS byte, DSCP in its upper six bits, as net.Socket#setTypeOfService takes it. The socket is
+// AF_INET (create_socket), and on it the kernel stamps this byte on every SCTP packet of the association unless a path
+// carries a DSCP of its own (SCTP_PEER_ADDR_PARAMS spp_dscp, RFC 6458 8.1.12).
+napi_value setsockopt_ip_tos(napi_env env, napi_callback_info info) {
+  int rc;
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_status status;
+  int errno_value;
+  int value;
+
+  status = napi_helper_require_args_or_throw(env, info, 1, &js_args_obj);
+  if (status != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_ip_tos: fd must be provided as number");
+  value = napi_helper_require_named_int32_asserted(env, js_args_obj, "value", "setsockopt_ip_tos: value must be provided as number");
+
+  rc = setsockopt(fd, IPPROTO_IP, IP_TOS, &value, sizeof(value));
+  if (rc < 0) {
+    errno_value = errno;
+  } else {
+    errno_value = 0;
+  }
+
+  return napi_helper_create_errno_result_asserted(env, errno_value);
+}
+
+napi_value getsockopt_ip_tos(napi_env env, napi_callback_info info) {
+  int rc;
+  int32_t fd;
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  napi_status status;
+  int value = 0;
+  socklen_t value_length = sizeof(value);
+
+  status = napi_helper_require_args_or_throw(env, info, 1, &js_args_obj);
+  if (status != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_ip_tos: fd must be provided as number");
+
+  rc = getsockopt(fd, IPPROTO_IP, IP_TOS, &value, &value_length);
+  if (rc < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "value", value);
+
+  return js_ret_obj;
+}
+
 napi_value setsockopt_sctp_event(napi_env env, napi_callback_info info) {
   int rc;
   int32_t fd;
@@ -302,6 +595,209 @@ napi_value setsockopt_sctp_event(napi_env env, napi_callback_info info) {
   }
 
   return napi_helper_create_errno_result_asserted(env, errno_value);
+}
+
+// Chunk authentication, RFC 4895, through the socket API of RFC 6458 8.1.18-8.1.23 and 8.2.5-8.2.6. On a one-to-one
+// socket the kernel ignores the association id: before connect or listen an option goes to the endpoint, and from it
+// to every association the endpoint makes; once associated, to that association.
+
+#ifndef SCTP_AUTH_SUPPORTED
+#define SCTP_AUTH_SUPPORTED 129
+#endif
+
+static napi_value errno_result_of(napi_env env, int rc) {
+  return napi_helper_create_errno_result_asserted(env, rc < 0 ? errno : 0);
+}
+
+// SCTP_AUTH_SUPPORTED (Linux 5.1): chunk authentication on for this socket's endpoint, whatever
+// net.sctp.auth_enable says. The endpoint then sends RANDOM, CHUNKS and HMAC-ALGO in its INIT / INIT ACK.
+napi_value setsockopt_sctp_auth_supported(napi_env env, napi_callback_info info) {
+  napi_value js_args_obj;
+  struct sctp_assoc_value value = {};
+  int32_t fd;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_auth_supported: fd must be provided as number");
+  value.assoc_value = napi_helper_require_named_int32_asserted(env, js_args_obj, "value", "setsockopt_sctp_auth_supported: value must be provided as number");
+  return errno_result_of(env, setsockopt(fd, IPPROTO_SCTP, SCTP_AUTH_SUPPORTED, &value, sizeof(value)));
+}
+
+// SCTP_AUTH_CHUNK: one more chunk type the peer must send authenticated (set only, one type a call).
+napi_value setsockopt_sctp_auth_chunk(napi_env env, napi_callback_info info) {
+  napi_value js_args_obj;
+  struct sctp_authchunk chunk = {};
+  int32_t fd;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_auth_chunk: fd must be provided as number");
+  chunk.sauth_chunk = napi_helper_require_named_int32_asserted(env, js_args_obj, "chunk", "setsockopt_sctp_auth_chunk: chunk must be provided as number");
+  return errno_result_of(env, setsockopt(fd, IPPROTO_SCTP, SCTP_AUTH_CHUNK, &chunk, sizeof(chunk)));
+}
+
+// SCTP_HMAC_IDENT: the HMAC identifiers this end asks the peer to use, in order of preference (RFC 4895 6.1:
+// SHA-1 = 1 must be among them, SHA-256 = 3).
+napi_value setsockopt_sctp_hmac_ident(napi_env env, napi_callback_info info) {
+  napi_value js_args_obj;
+  napi_value js_idents;
+  struct sctp_hmacalgo* hmacs;
+  uint32_t count;
+  uint32_t i;
+  int32_t fd;
+  int rc;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_hmac_ident: fd must be provided as number");
+  js_idents = napi_helper_require_named_array_asserted(env, js_args_obj, "idents", "setsockopt_sctp_hmac_ident: idents must be provided as array");
+  if (napi_get_array_length(env, js_idents, &count) != napi_ok || count == 0 || count > 16) {
+    napi_throw_error(env, NULL, "setsockopt_sctp_hmac_ident: between 1 and 16 idents");
+    return napi_helper_get_undefined(env);
+  }
+
+  hmacs = calloc(1, sizeof(*hmacs) + count * sizeof(hmacs->shmac_idents[0]));
+  if (hmacs == NULL) {
+    napi_throw_error(env, NULL, "setsockopt_sctp_hmac_ident: out of memory");
+    return napi_helper_get_undefined(env);
+  }
+  hmacs->shmac_num_idents = count;
+  for (i = 0; i < count; i++) {
+    napi_value js_ident;
+    uint32_t ident;
+    if (napi_get_element(env, js_idents, i, &js_ident) != napi_ok || napi_get_value_uint32(env, js_ident, &ident) != napi_ok) {
+      free(hmacs);
+      napi_throw_error(env, NULL, "setsockopt_sctp_hmac_ident: idents must be numbers");
+      return napi_helper_get_undefined(env);
+    }
+    hmacs->shmac_idents[i] = ident;
+  }
+
+  rc = setsockopt(fd, IPPROTO_SCTP, SCTP_HMAC_IDENT, hmacs, sizeof(*hmacs) + count * sizeof(hmacs->shmac_idents[0]));
+  free(hmacs);
+  return errno_result_of(env, rc);
+}
+
+// SCTP_AUTH_KEY: set the endpoint-pair shared key with this Shared Key Identifier (adds or replaces it). The kernel
+// derives the association key from it and both ends' RANDOM (RFC 4895 6.2).
+napi_value setsockopt_sctp_auth_key(napi_env env, napi_callback_info info) {
+  napi_value js_args_obj;
+  struct sctp_authkey* authkey;
+  void* key;
+  size_t key_length;
+  int32_t fd;
+  int rc;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "setsockopt_sctp_auth_key: fd must be provided as number");
+  napi_helper_require_named_buffer_asserted(env, js_args_obj, "key", &key, &key_length, "setsockopt_sctp_auth_key: key must be provided as buffer");
+  if (key_length > 0xffff) {
+    napi_throw_error(env, NULL, "setsockopt_sctp_auth_key: key longer than 65535 octets");
+    return napi_helper_get_undefined(env);
+  }
+
+  authkey = calloc(1, sizeof(*authkey) + key_length);
+  if (authkey == NULL) {
+    napi_throw_error(env, NULL, "setsockopt_sctp_auth_key: out of memory");
+    return napi_helper_get_undefined(env);
+  }
+  authkey->sca_keynumber = napi_helper_require_named_uint32_asserted(env, js_args_obj, "keynumber", "setsockopt_sctp_auth_key: keynumber must be provided as number");
+  authkey->sca_keylength = key_length;
+  memcpy(authkey->sca_key, key, key_length);
+
+  rc = setsockopt(fd, IPPROTO_SCTP, SCTP_AUTH_KEY, authkey, sizeof(*authkey) + key_length);
+  // the key is a secret: do not leave it in freed memory
+  explicit_bzero(authkey, sizeof(*authkey) + key_length);
+  free(authkey);
+  return errno_result_of(env, rc);
+}
+
+static napi_value setsockopt_sctp_authkeyid(napi_env env, napi_callback_info info, int optname, const char* what) {
+  napi_value js_args_obj;
+  struct sctp_authkeyid keyid = {};
+  int32_t fd;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", what);
+  keyid.scact_keynumber = napi_helper_require_named_uint32_asserted(env, js_args_obj, "keynumber", what);
+  return errno_result_of(env, setsockopt(fd, IPPROTO_SCTP, optname, &keyid, sizeof(keyid)));
+}
+
+// SCTP_AUTH_ACTIVE_KEY: the key this end signs with from now on.
+napi_value setsockopt_sctp_auth_active_key(napi_env env, napi_callback_info info) {
+  return setsockopt_sctp_authkeyid(env, info, SCTP_AUTH_ACTIVE_KEY, "setsockopt_sctp_auth_active_key: fd and keynumber must be provided as numbers");
+}
+
+// SCTP_AUTH_DELETE_KEY: forget a key; the active one cannot be deleted (EINVAL).
+napi_value setsockopt_sctp_auth_delete_key(napi_env env, napi_callback_info info) {
+  return setsockopt_sctp_authkeyid(env, info, SCTP_AUTH_DELETE_KEY, "setsockopt_sctp_auth_delete_key: fd and keynumber must be provided as numbers");
+}
+
+// SCTP_PEER_AUTH_CHUNKS / SCTP_LOCAL_AUTH_CHUNKS: the chunk types the peer / this end takes only authenticated.
+// For the peer's list the association must exist, and EACCES says the peer did not take part in authentication.
+napi_value getsockopt_sctp_auth_chunks(napi_env env, napi_callback_info info) {
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  napi_value js_chunks;
+  // a chunk type is one octet: 256 types at most. A union, so the struct is aligned as its own type asks.
+  union {
+    struct sctp_authchunks chunks;
+    char bytes[sizeof(struct sctp_authchunks) + 256];
+  } storage;
+  struct sctp_authchunks* chunks = &storage.chunks;
+  socklen_t length = sizeof(storage);
+  int32_t fd;
+  int peer;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_auth_chunks: fd must be provided as number");
+  peer = napi_helper_require_named_bool_asserted(env, js_args_obj, "peer");
+
+  memset(&storage, 0, sizeof(storage));
+  if (getsockopt(fd, IPPROTO_SCTP, peer ? SCTP_PEER_AUTH_CHUNKS : SCTP_LOCAL_AUTH_CHUNKS, chunks, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  js_chunks = napi_helper_create_buffer_copy_asserted(env, chunks->gauth_chunks, chunks->gauth_number_of_chunks, "getsockopt_sctp_auth_chunks: failed to create buffer");
+  napi_helper_add_field_asserted(env, js_ret_obj, "chunks", js_chunks);
+  return js_ret_obj;
+}
+
+#ifndef SO_MEMINFO
+#define SO_MEMINFO 55
+#endif
+
+// SO_MEMINFO (Linux 4.14) — its SK_MEMINFO_WMEM_QUEUED: the bytes of the DATA chunks the socket holds, written and not
+// yet acknowledged (SCTP charges each chunk to the socket until the SACK that acknowledges it frees it). 0 is what
+// RFC 6458's SCTP_SENDER_DRY_EVENT says: nothing left to send or retransmit.
+napi_value getsockopt_wmem_queued(napi_env env, napi_callback_info info) {
+  napi_value js_args_obj;
+  napi_value js_ret_obj;
+  uint32_t meminfo[SK_MEMINFO_VARS] = {};
+  socklen_t length = sizeof(meminfo);
+  int32_t fd;
+
+  if (napi_helper_require_args_or_throw(env, info, 1, &js_args_obj) != napi_ok) {
+    return napi_helper_get_undefined(env);
+  }
+  fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_wmem_queued: fd must be provided as number");
+  if (getsockopt(fd, SOL_SOCKET, SO_MEMINFO, meminfo, &length) < 0) {
+    return napi_helper_create_errno_result_asserted(env, errno);
+  }
+
+  js_ret_obj = napi_helper_create_errno_result_asserted(env, 0);
+  napi_helper_add_int32_field_asserted(env, js_ret_obj, "value", (int32_t) meminfo[SK_MEMINFO_WMEM_QUEUED]);
+  return js_ret_obj;
 }
 
 static struct sockaddr* alloc_and_fill_sockaddr_list(napi_env env, napi_value js_address_list) {
@@ -397,7 +893,21 @@ struct native_poll_handle {
   uv_poll_t uv_poll_handle;
   napi_env env;
   napi_ref js_poll_callback_fn_ref;
+  // the callback is made through Node (napi_make_callback), not merely called: Node then runs the microtasks and
+  // process.nextTick callbacks the call queued before it returns — as it does after its own I/O callbacks
+  napi_async_context async_context;
+  int async_context_destroyed;
 };
+
+// close() may come from inside the callback, from the microtasks napi_make_callback runs before it returns: the
+// context is then destroyed under that call, which took copies of the ids and handles it needs before it began
+static void poll_handle_destroy_async_context(struct native_poll_handle* poll_handle) {
+  if (poll_handle->async_context_destroyed) {
+    return;
+  }
+  poll_handle->async_context_destroyed = 1;
+  napi_async_destroy(poll_handle->env, poll_handle->async_context);
+}
 
 static void poll_cb_with_handle_scope(struct native_poll_handle* poll_handle, int uv_status, int events) {
   napi_status status;
@@ -405,6 +915,7 @@ static void poll_cb_with_handle_scope(struct native_poll_handle* poll_handle, in
   napi_value js_callback_ret;
   napi_value js_arg;
   napi_value js_events;
+  napi_value js_global;
   napi_env env = poll_handle->env;
 
   status = napi_get_reference_value(env, poll_handle->js_poll_callback_fn_ref, &js_callback_fn);
@@ -420,8 +931,27 @@ static void poll_cb_with_handle_scope(struct native_poll_handle* poll_handle, in
   napi_helper_set_named_property_asserted(env, js_arg, "events", js_events);
   napi_helper_add_int32_field_asserted(env, js_arg, "status", uv_status);
 
-  status = napi_call_function(env, napi_helper_get_undefined(env), js_callback_fn, 1, &js_arg, &js_callback_ret);
+  // napi_call_function would leave what the callback queued to the next time Node itself closes a callback
+  // scope: two poll events in one turn of the loop then met with the first one's microtask still queued
+  // napi_make_callback takes an object for `this`, not undefined (napi_object_expected): the global one
+  status = napi_get_global(env, &js_global);
   if (status != napi_ok) {
+    abort_with_message("poll_cb_with_handle_scope: failed to get the global object");
+  }
+  status = napi_make_callback(env, poll_handle->async_context, js_global, js_callback_fn, 1, &js_arg, &js_callback_ret);
+  if (status == napi_pending_exception) {
+    // Below Node-API 10 (this addon builds for the default, 8) an environment that is stopping — process exit, a
+    // worker terminated — is reported as napi_pending_exception too, with no exception pending: nothing to raise then
+    bool is_exception_pending = false;
+    napi_is_exception_pending(env, &is_exception_pending);
+    if (is_exception_pending) {
+      napi_value js_exception;
+      napi_get_and_clear_last_exception(env, &js_exception);
+      napi_fatal_exception(env, js_exception);
+    }
+  } else if (status == napi_generic_failure) {
+    // an empty result with no exception caught: execution was terminated — nothing to do
+  } else if (status != napi_ok) {
     abort_with_message("poll_cb_with_handle_scope: failed to call callback function");
   }
 }
@@ -558,6 +1088,7 @@ static napi_value poll_close(napi_env env, napi_callback_info info) {
 
   poll_handle->close_pending = 1;
   napi_delete_reference(poll_handle->env, poll_handle->js_poll_callback_fn_ref);
+  poll_handle_destroy_async_context(poll_handle);
 
   uv_close((uv_handle_t*) &poll_handle->uv_poll_handle, poll_handle_uv_close_cb);
 
@@ -581,6 +1112,8 @@ static void poll_handle_maybe_free(struct native_poll_handle* poll_handle) {
 
   if (!poll_handle->closed) {
     fprintf(stderr, "poll_handle_maybe_free: poll handle not closed on garbage collection\n");
+
+    poll_handle_destroy_async_context(poll_handle);
 
     poll_handle->close_pending = 1;
     uv_close((uv_handle_t*) &poll_handle->uv_poll_handle, poll_handle_uv_close_cb);
@@ -642,6 +1175,19 @@ static napi_value create_poller(napi_env env, napi_callback_info info) {
   poll_handle->uv_poll_handle.data = poll_handle;
   poll_handle->env = env;
   poll_handle->js_poll_callback_fn_ref = napi_helper_create_reference_asserted(env, js_poll_callback_fn, 1, "failed to create reference to callback function");
+
+  // no resource object: one given would be held by the context, and the poll handle never collected unclosed
+  {
+    napi_value js_resource_name;
+    status = napi_create_string_utf8(env, "lksctp:poller", NAPI_AUTO_LENGTH, &js_resource_name);
+    if (status != napi_ok) {
+      abort_with_message("create_poller: failed to create async resource name");
+    }
+    status = napi_async_init(env, NULL, js_resource_name, &poll_handle->async_context);
+    if (status != napi_ok) {
+      abort_with_message("create_poller: failed to init async context");
+    }
+  }
 
   napi_helper_add_function_field_asserted(env, js_poll_handle, "start", poll_start, poll_handle, "failed to add start function");
   napi_helper_add_function_field_asserted(env, js_poll_handle, "stop", poll_stop, poll_handle, "failed to add stop function");
@@ -1216,7 +1762,27 @@ NAPI_MODULE_INIT() {
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_recvrcvinfo", setsockopt_sctp_recvrcvinfo, NULL, "failed to add setsockopt_sctp_recvrcvinfo");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_linger", setsockopt_linger, NULL, "failed to add setsockopt_linger");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_nodelay", setsockopt_nodelay, NULL, "failed to add setsockopt_nodelay");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_rtoinfo", setsockopt_sctp_rtoinfo, NULL, "failed to add setsockopt_sctp_rtoinfo");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_rtoinfo", getsockopt_sctp_rtoinfo, NULL, "failed to add getsockopt_sctp_rtoinfo");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_associnfo", setsockopt_sctp_associnfo, NULL, "failed to add setsockopt_sctp_associnfo");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_associnfo", getsockopt_sctp_associnfo, NULL, "failed to add getsockopt_sctp_associnfo");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_peer_addr_params", setsockopt_sctp_peer_addr_params, NULL, "failed to add setsockopt_sctp_peer_addr_params");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_peer_addr_params", getsockopt_sctp_peer_addr_params, NULL, "failed to add getsockopt_sctp_peer_addr_params");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_initmsg", getsockopt_sctp_initmsg, NULL, "failed to add getsockopt_sctp_initmsg");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_buffer_sizes", setsockopt_buffer_sizes, NULL, "failed to add setsockopt_buffer_sizes");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_buffer_sizes", getsockopt_buffer_sizes, NULL, "failed to add getsockopt_buffer_sizes");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_reuseport", setsockopt_reuseport, NULL, "failed to add setsockopt_reuseport");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_ip_tos", setsockopt_ip_tos, NULL, "failed to add setsockopt_ip_tos");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_ip_tos", getsockopt_ip_tos, NULL, "failed to add getsockopt_ip_tos");
   napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_event", setsockopt_sctp_event, NULL, "failed to add setsockopt_sctp_event");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_auth_supported", setsockopt_sctp_auth_supported, NULL, "failed to add setsockopt_sctp_auth_supported");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_auth_chunk", setsockopt_sctp_auth_chunk, NULL, "failed to add setsockopt_sctp_auth_chunk");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_hmac_ident", setsockopt_sctp_hmac_ident, NULL, "failed to add setsockopt_sctp_hmac_ident");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_auth_key", setsockopt_sctp_auth_key, NULL, "failed to add setsockopt_sctp_auth_key");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_auth_active_key", setsockopt_sctp_auth_active_key, NULL, "failed to add setsockopt_sctp_auth_active_key");
+  napi_helper_add_function_field_asserted(env, exports, "setsockopt_sctp_auth_delete_key", setsockopt_sctp_auth_delete_key, NULL, "failed to add setsockopt_sctp_auth_delete_key");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_auth_chunks", getsockopt_sctp_auth_chunks, NULL, "failed to add getsockopt_sctp_auth_chunks");
+  napi_helper_add_function_field_asserted(env, exports, "getsockopt_wmem_queued", getsockopt_wmem_queued, NULL, "failed to add getsockopt_wmem_queued");
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_sctp_status", getsockopt_sctp_status, NULL, "failed to add getsockopt_sctp_status");
   napi_helper_add_function_field_asserted(env, exports, "getsockopt_peer_addr_info", getsockopt_peer_addr_info, NULL, "failed to add getsockopt_peer_addr_info");
   napi_helper_add_function_field_asserted(env, exports, "shutdown", do_shutdown, NULL, "failed to add shutdown");
