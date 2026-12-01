@@ -81,6 +81,27 @@ describe("socket", function () {
           for (const [socket, peer] of [[server, client], [client, server]]) {
             const status = socket.status();
 
+            // example (the server's end, Linux 7.0, loopback):
+            //
+            // status: {
+            //   state: 4,
+            //   rwnd: 106496,
+            //   unackdata: 0,
+            //   penddata: 0,
+            //   numberOfIncomingStreams: 10,
+            //   numberOfOutgoingStreams: 10,
+            //   fragmentationPoint: 65484,
+            //   primary: {
+            //     address: "127.0.0.1",
+            //     port: 33398,
+            //     state: 2,
+            //     cwnd: 131064,
+            //     srtt: 0,
+            //     rto: 3000,
+            //     mtu: 65532
+            //   }
+            // }
+
             assert.strictEqual(status.state, 4); // SCTP_ESTABLISHED
             assert(status.rwnd > 0);
             assert.strictEqual(status.unackdata, 0);
