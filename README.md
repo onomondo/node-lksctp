@@ -54,8 +54,14 @@ RUN make install
 - **A socket reads from the start, as net.Socket does** (0.5): right after `'connect'`, and an accepted one at once, it
   reads into its buffer up to `highWaterMark` whether or not anyone listens for `'data'`. Before, one nobody read from
   never learnt that the peer ended or aborted the association, and kept the process alive.
+- **A socket's events run in the async context it was made in** (0.5): its poll callback is made through Node
+  (napi_make_callback), as Node makes its own I/O callbacks, so an AsyncLocalStorage store set around `connect()` is
+  there in the client's `'connect'` and `'data'`, and one set around `listen()` in `'connection'` and in what an accepted
+  socket emits. Before, they ran in none. On Node 26 the change is also what keeps two poll events from meeting with
+  the first one's microtask still queued ("poller callback before microtask was run").
 - **A message larger than a receive no longer throws** (0.5): one over 128 KB, or one the receive window cannot hold
-  whole (partial delivery), used to end the process with "missing MSG_EOR"; it is now given whole.
+  whole (partial delivery), used to end the process with "missing MSG_EOR"; it is now given whole, up to
+  `maxMessageSize` (16 MiB unless set).
 
 ## Documentation
 
@@ -83,14 +89,15 @@ options:
 - MIS [number] maximum number of input streams
 - OS [number] number of output streams
 - sack [Object] optional, socket option SCTP_DELAYED_SACK as defined in [RFC](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.19), set on the listening socket and inherited by every accepted association
-- timers [Object] optional, set on the listening socket and taken by every accepted association — RFC 9260 §16's protocol parameters, named and measured as the kernel's own defaults (the `net.sctp.*` sysctls): `rto_initial`, `rto_min`, `rto_max`, `hb_interval` (ms), `path_max_retrans`, `association_max_retrans`, `max_init_retransmits` (counts). Positive integers: 0 means "leave as it is" to the socket options they set (SCTP_RTOINFO, SCTP_ASSOCINFO, SCTP_PEER_ADDR_PARAMS, SCTP_INITMSG; `rto_max` also caps the INIT's backoff)
-- rcvbuf [number] optional SO_RCVBUF in bytes, over `net.core.rmem_default` (capped at `net.core.rmem_max`)
-- sndbuf [number] optional SO_SNDBUF in bytes, over `net.core.wmem_default` (capped at `net.core.wmem_max`)
-- reusePort [boolean] optional SO_REUSEPORT before the bind, as [Net]'s `listen()` option: a listening socket and a socket that dials, both with it, share one local address and port — so an association can be dialled from the port a server listens on, as X2 asks (TS 36.422 §7: the IANA port is the source port too). Two such ends dialling each other at once get one association, the kernel's of the crossing INITs (RFC 9260 §5.2.1); dialling a pair that has its association already is refused with `EADDRNOTAVAIL`
-- typeOfService [number] optional TOS byte (DSCP in its upper six bits, 0–255) for every packet: set on the listening socket before `listen()`, so the INIT ACK and COOKIE ACK carry it, and on every accepted association before `'connection'` (Linux does not pass a listener's TOS on to it)
-- auth [Object] optional chunk authentication ([RFC 4895](https://datatracker.ietf.org/doc/html/rfc4895)) for every accepted association — see `connect()`. With `required`, an association whose peer does not authenticate is aborted before `'connection'` and the server emits `'drop'`
   - delay [number] `sack_delay` of socket option
   - freq [number] `sack_freq` of socket option
+- timers [Object] optional, set on the listening socket and taken by every accepted association — RFC 9260 §16's protocol parameters, named and measured as the kernel's own defaults (the `net.sctp.*` sysctls): `rto_initial`, `rto_min`, `rto_max`, `hb_interval` (ms, at most 2147483647), `path_max_retrans`, `association_max_retrans`, `max_init_retransmits` (counts, at most 65535). Positive integers: 0 means "leave as it is" to the socket options they set (SCTP_RTOINFO, SCTP_ASSOCINFO, SCTP_PEER_ADDR_PARAMS, SCTP_INITMSG). `rto_max` also caps the INIT's backoff, up to the 65535 ms its 16-bit field holds. `hb_interval` turns heartbeats on
+- rcvbuf [number] optional SO_RCVBUF in bytes, over `net.core.rmem_default` (capped at `net.core.rmem_max`)
+- sndbuf [number] optional SO_SNDBUF in bytes, over `net.core.wmem_default` (capped at `net.core.wmem_max`). The kernel takes a message only whole into the send buffer: one larger than it is refused with `EMSGSIZE`
+- maxMessageSize [number] optional, default 16 MiB: the most a message from the peer may hold once its parts are put together. Past it the association is aborted and `'error'` raised with `EMSGSIZE`, so a peer cannot make the socket hold one message without end
+- reusePort [boolean] optional SO_REUSEPORT before the bind, as [Net]'s `listen()` option: a listening socket and a socket that dials, both with it, share one local address and port — so an association can be dialled from the port a server listens on, as X2 asks (TS 36.422 §7: the IANA port is the source port too). Two such ends dialling each other at once get one association, the kernel's of the crossing INITs (RFC 9260 §5.2.1); dialling a pair that has its association already is refused with `EADDRNOTAVAIL`
+- typeOfService [number] optional TOS byte (DSCP in its upper six bits, 0–255) for every packet: set on the listening socket before `listen()`, so the INIT ACK and COOKIE ACK carry it, and on every accepted association before `'connection'` (Linux does not pass a listener's TOS on to it; one the kernel refuses it on is aborted, and the server emits `'drop'`)
+- auth [Object] optional chunk authentication ([RFC 4895](https://datatracker.ietf.org/doc/html/rfc4895)) for every accepted association — see `connect()`. With `required`, an association whose peer does not authenticate is aborted before `'connection'` and the server emits `'drop'`
 
 ### `server`.listen(options[, callback]) -> `server`
 
@@ -168,6 +175,11 @@ options:
 - sack [Object] optional, socket option SCTP_DELAYED_SACK as defined in [RFC](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.19)
   - delay [number] `sack_delay` of socket option
   - freq [number] `sack_freq` of socket option
+- timers [Object] optional protocol parameters, as `createServer()`'s
+- rcvbuf [number] optional SO_RCVBUF in bytes, as `createServer()`'s
+- sndbuf [number] optional SO_SNDBUF in bytes, as `createServer()`'s
+- maxMessageSize [number] optional, default 16 MiB, as `createServer()`'s
+- typeOfService [number] optional TOS byte for every packet, set before the INIT, so the INIT and COOKIE ECHO carry it too
 - auth [Object] optional chunk authentication ([RFC 4895](https://datatracker.ietf.org/doc/html/rfc4895)), switched on for this socket alone (SCTP_AUTH_SUPPORTED, Linux 5.1+), whatever `net.sctp.auth_enable` says; on older kernels that sysctl must be 1
   - chunks [number[]] chunk types the peer must send authenticated (SCTP_AUTH_CHUNK), default `[0]` (DATA). DTLS over SCTP ([RFC 6083](https://datatracker.ietf.org/doc/html/rfc6083) §4.5) takes DATA and FORWARD-TSN: `[0x00, 0xc0]`
   - hmacs [number[]] HMAC identifiers asked of the peer, in order of preference (SCTP_HMAC_IDENT): SHA-1 `1` must be among them, SHA-256 is `3`; default the kernel's
@@ -322,8 +334,8 @@ Raised when the socket cannot be created or bound, or when `accept()` fails. The
 
 - info [Object] `{ remoteAddress, remotePort, remoteFamily, reason }`
 
-Raised for an accepted association the server turned away before `'connection'`: with `auth` required, a peer that does
-not authenticate. As net.Server's "drop".
+Raised for an accepted association the server turned away before `'connection'`, aborting it: with `auth` required, a
+peer that does not authenticate; with `typeOfService`, one the kernel refused it on. As net.Server's "drop".
 
 ### Event `server` - "close"
 
