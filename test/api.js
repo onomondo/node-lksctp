@@ -1368,4 +1368,35 @@ describe("api", () => {
       });
     });
   });
+
+  describe("options checked before the socket is made", () => {
+    // refused after the socket was made — by native.js's assertions, or by a check that came too late — an option left
+    // the socket open; and one too large for its field was cut down to fit
+    const openDescriptors = () => nodeFs.readdirSync("/proc/self/fd").length;
+
+    const refusals = [
+      [{ MIS: 70000 }, /MIS must be an integer between 0 and 65535/],
+      [{ OS: "5" }, /OS must be an integer between 0 and 65535/],
+      [{ sack: null }, /sack must be an object/],
+      [{ sack: { delay: "200" } }, /sack.delay must be an integer/],
+      [{ sack: { freq: -1 } }, /sack.freq must be an integer/],
+      [{ noDelay: "yes" }, /noDelay must be a boolean/],
+      [{ highWaterMark: -1 }, /highWaterMark must be a non-negative integer/]
+    ];
+
+    for (const [options, message] of refusals) {
+      it(`should refuse ${JSON.stringify(options)} from connect() and leave no socket open`, () => {
+        const before = openDescriptors();
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, ...options }), message);
+        assert.strictEqual(openDescriptors(), before);
+      });
+
+      it(`should refuse ${JSON.stringify(options)} from listen() and leave no socket open`, () => {
+        const server = lksctp.createServer(options);
+        const before = openDescriptors();
+        assert.throws(() => server.listen({ host: "127.0.0.1", port: 0 }), message);
+        assert.strictEqual(openDescriptors(), before);
+      });
+    }
+  });
 });
