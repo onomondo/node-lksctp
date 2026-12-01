@@ -666,6 +666,20 @@ describe("socket", function () {
         });
       });
 
+      it(`should cap the INIT's backoff at the most its 16-bit field holds when rto_max is above it`, () => {
+        const native = require("../lib/native.js");
+        const { createSocketWithOptions } = require("../lib/socket-common.js");
+        const { error, fd } = createSocketWithOptions({ native, options: { timers: { rto_max: 120000 } } });
+        assert.strictEqual(error, undefined);
+        try {
+          assert.strictEqual(native.getsockopt_sctp_rtoinfo({ fd }).srto_max, 120000);
+          // 120000 cut to 16 bits would be 54464
+          assert.strictEqual(native.getsockopt_sctp_initmsg({ fd }).sinit_max_init_timeo, 65535);
+        } finally {
+          native.close_fd({ fd });
+        }
+      });
+
       it(`should set the socket buffers`, async () => {
         await socketpairFactory.withSocketpair({
           options: { client: { rcvbuf: 65536, sndbuf: 65536 } },
@@ -735,7 +749,13 @@ describe("socket", function () {
         assert.throws(dial({ hb_interval: 0 }), /positive integer/);
         assert.throws(dial({ rto_min: 5000, rto_max: 4000 }), /must not exceed/);
         assert.throws(dial({ rto_initial: 100, rto_min: 500 }), /must lie between/);
+        // the counts are 16-bit fields, the times and buffer sizes 32-bit: nothing is cut down to fit
+        assert.throws(dial({ association_max_retrans: 65536 }), /at most 65535/);
+        assert.throws(dial({ path_max_retrans: 70000 }), /at most 65535/);
+        assert.throws(dial({ max_init_retransmits: 65536 }), /at most 65535/);
+        assert.throws(dial({ rto_max: 2 ** 31 }), /at most 2147483647/);
         assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, rcvbuf: -1 }), /positive integer/);
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, sndbuf: 2 ** 32 }), /at most 2147483647/);
       });
 
       it(`should mark both ends from the handshake on with the typeOfService option`, async () => {
