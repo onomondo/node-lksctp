@@ -44,17 +44,17 @@ RUN make install
 
 ## Upgrading
 
-### To 0.5
+### Upgrading from 0.x.x
 
 - **Sockets start reading on their own, like `net.Socket`.** A socket starts reading as soon as it is connected (an
   accepted socket, as soon as it is created), even if nothing listens for `'data'`, and buffers what arrives up to
-  `highWaterMark`. Before 0.5 such a socket did not read at all: it never noticed that the peer had shut down or
+  `highWaterMark`. In 0.x such a socket did not read at all: it never noticed that the peer had shut down or
   aborted the association, and it kept the process from exiting.
 - **SCTP_SENDER_DRY_EVENT is subscribed only while `senderDry()` waits.** Code that expected it as a `'notification'`
   after every write should call `senderDry()` instead. Other notifications are unchanged.
 - **Socket events run in the async context the socket was created in.** An AsyncLocalStorage store active around
   `connect()` is visible in that socket's `'connect'` and `'data'` handlers; a store active around `listen()` is visible
-  in `'connection'` and in the events of the sockets the server accepts. Before 0.5 these handlers ran with no async
+  in `'connection'` and in the events of the sockets the server accepts. In 0.x these handlers ran with no async
   context. This comes from calling into JavaScript through `napi_make_callback`, which also fixes the "poller callback
   before microtask was run" crash on Node 26.
 - **Large messages are delivered whole instead of crashing the process.** A message larger than 128 KB, or one the
