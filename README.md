@@ -64,7 +64,7 @@ RUN make install
   be integers that fit their fields. A value that used to be truncated without a word (`MIS: 70000` became 4464) or to
   fail later (`OS: "5"`) now throws from `connect()` / `listen()`, or fails the write.
 
-### To 0.4
+### Upgrading from 0.3 and earlier
 
 - **A failed `listen()` emits `'error'` instead of throwing, like `net.Server`.** When the bind fails (the address is
   not on the host yet, the port is in use), `listen()` used to throw if the server had no `'error'` listener, so
