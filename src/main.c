@@ -73,8 +73,8 @@ napi_value getsockopt_sctp_status(napi_env env, napi_callback_info info) {
   napi_value js_result;
   napi_value js_info;
   napi_status status;
-  struct sctp_info sctpi;
-  socklen_t sctpi_len = sizeof(sctpi);
+  struct sctp_status sstat = {0};
+  socklen_t sstat_len = sizeof(sstat);
 
   status = napi_helper_require_args_or_throw(env, info, 1, &js_args_obj);
   if (status != napi_ok) {
@@ -83,33 +83,31 @@ napi_value getsockopt_sctp_status(napi_env env, napi_callback_info info) {
 
   fd = napi_helper_require_named_int32_asserted(env, js_args_obj, "fd", "getsockopt_sctp_status: fd must be provided as number");
 
-  rc = getsockopt(fd, IPPROTO_SCTP, SCTP_STATUS, &sctpi, &sctpi_len);
+  // SCTP_STATUS fills a struct sctp_status (RFC 6458 section 8.2.1). Until 1.0 the buffer was a struct sctp_info, whose
+  // first fields happen to lie where sctp_status has its own: the rest was read out of the primary path's address.
+  rc = getsockopt(fd, IPPROTO_SCTP, SCTP_STATUS, &sstat, &sstat_len);
   if (rc < 0) {
     return napi_helper_create_errno_result_asserted(env, errno);
   }
 
-  if (sctpi_len < offsetof(struct sctp_info, sctpi_isacks)) {
-    abort_with_message("getsockopt_sctp_status: unexpected length of sctp_info");
+  if (sstat_len < sizeof(sstat)) {
+    abort_with_message("getsockopt_sctp_status: unexpected length of sctp_status");
   }
 
   js_info = napi_helper_create_object_asserted(env);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_tag", sctpi.sctpi_tag);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_state", sctpi.sctpi_state);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_rwnd", sctpi.sctpi_rwnd);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_unackdata", sctpi.sctpi_unackdata);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_penddata", sctpi.sctpi_penddata);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_instrms", sctpi.sctpi_instrms);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_outstrms", sctpi.sctpi_outstrms);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_fragmentation_point", sctpi.sctpi_fragmentation_point);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_inqueue", sctpi.sctpi_inqueue);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_outqueue", sctpi.sctpi_outqueue);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_overall_error", sctpi.sctpi_overall_error);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_max_burst", sctpi.sctpi_max_burst);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_maxseg", sctpi.sctpi_maxseg);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_rwnd", sctpi.sctpi_peer_rwnd);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_tag", sctpi.sctpi_peer_tag);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_capable", sctpi.sctpi_peer_capable);
-  napi_helper_add_uint64_field_asserted(env, js_info, "sctpi_peer_sack", sctpi.sctpi_peer_sack);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_state", sstat.sstat_state);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_rwnd", sstat.sstat_rwnd);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_unackdata", sstat.sstat_unackdata);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_penddata", sstat.sstat_penddata);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_instrms", sstat.sstat_instrms);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_outstrms", sstat.sstat_outstrms);
+  napi_helper_add_uint64_field_asserted(env, js_info, "sstat_fragmentation_point", sstat.sstat_fragmentation_point);
+  napi_helper_set_named_property_asserted(env, js_info, "spinfo_address", napi_helper_create_buffer_copy_asserted(env, &sstat.sstat_primary.spinfo_address, sizeof(sstat.sstat_primary.spinfo_address), "getsockopt_sctp_status: failed to create buffer"));
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_state", sstat.sstat_primary.spinfo_state);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_cwnd", sstat.sstat_primary.spinfo_cwnd);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_srtt", sstat.sstat_primary.spinfo_srtt);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_rto", sstat.sstat_primary.spinfo_rto);
+  napi_helper_add_uint64_field_asserted(env, js_info, "spinfo_mtu", sstat.sstat_primary.spinfo_mtu);
 
   js_result = napi_helper_create_object_asserted(env);
   napi_helper_add_int32_field_asserted(env, js_result, "errno", 0);
