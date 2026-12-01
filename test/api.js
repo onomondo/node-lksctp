@@ -1369,6 +1369,30 @@ describe("api", () => {
     });
   });
 
+  describe("a write with a sid or ppid that is not one", () => {
+    for (const [field, value, message] of [
+      ["sid", "1", /sid must be an integer between 0 and 65535, not 1/],
+      ["sid", 70000, /sid must be an integer between 0 and 65535, not 70000/],
+      ["ppid", -1, /ppid must be an integer between 0 and 4294967295, not -1/],
+      ["ppid", 1.5, /ppid must be an integer between 0 and 4294967295, not 1.5/]
+    ]) {
+      it(`should fail the write with ${field} ${JSON.stringify(value)}, as an error of the socket`, async () => {
+        await socketpairFactory.withSocketpair({
+          test: async ({ server, client }) => {
+            const data = Buffer.from("x");
+            data[field] = value;
+            const written = new Promise((resolve) => client.write(data, resolve));
+            const errored = events.once(client, "error");
+            assert.match(String(await written), message);
+            const [error] = await errored;
+            assert.match(error.message, message);
+            server.destroy();
+          }
+        });
+      });
+    }
+  });
+
   describe("a connect() that fails at once", () => {
     const openDescriptors = () => nodeFs.readdirSync("/proc/self/fd").length;
 

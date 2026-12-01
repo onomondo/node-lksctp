@@ -190,8 +190,11 @@ options:
 See Node's [Stream].
 
 - data [Buffer]
-  - data.ppid [number] optional payload protocol identifier
-  - data.sid [number] optional stream ID
+  - data.ppid [number] optional payload protocol identifier, an integer 0–4294967295 (default 0)
+  - data.sid [number] optional stream ID, an integer 0–65535 (default 0), below the association's number of outbound streams (the kernel refuses another with `EINVAL`)
+
+A `sid` or `ppid` that is not such an integer fails the write: its callback is given the error, and the socket is
+destroyed with it, as a stream is on a failed write.
 
 ### `duplex`.setNoDelay([noDelay])
 
