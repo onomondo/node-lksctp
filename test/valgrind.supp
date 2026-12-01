@@ -35,13 +35,19 @@
    ...
 }
 
-# Node 26's V8 generating code (the Assembler, the Maglev compiler, the isolate's start) branches on bits of its
-# own buffers that valgrind never saw written — hundreds of "Conditional jump or move depends on uninitialised
-# value(s)", every one with a V8 frame on top and no lksctp frame in its stack, the same with and without lksctp's
-# own code changing; none under Node 22 or 24. Only those: an uninitialised value lksctp hands to Node would show
-# lksctp's or N-API's frame on top.
+# V8 branches on bits of its own memory that valgrind never saw written: under Node 26 its code generation (the
+# Assembler, the Maglev compiler, the isolate's start), hundreds of "Conditional jump or move depends on uninitialised
+# value(s)"; under Node 22 on x64 its garbage collector's GCTracer::NewSpaceAllocationThroughputInBytesPerMillisecond,
+# one (not on arm64). Every one with a V8 frame on top and no lksctp frame in its stack, the same with and without
+# lksctp's own code changing. Only those: an uninitialised value lksctp hands to Node would show lksctp's or N-API's
+# frame on top. Two entries, as a const member function is mangled _ZNK, not _ZN.
 {
-   Node 26 V8 code generation
+   V8 internals
    Memcheck:Cond
    fun:_ZN2v88internal*
+}
+{
+   V8 internals, const member functions
+   Memcheck:Cond
+   fun:_ZNK2v88internal*
 }
