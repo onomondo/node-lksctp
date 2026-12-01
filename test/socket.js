@@ -913,6 +913,43 @@ describe("socket", function () {
       }
     });
 
+    describe("maxMessageSize", () => {
+      // A peer that sends one message without end would otherwise take all memory: past maxMessageSize the association
+      // is aborted with EMSGSIZE, whether the message came in one read or in parts.
+      for (const { size, maxMessageSize } of [
+        { size: 2000, maxMessageSize: 1000 },
+        { size: 200 * 1024, maxMessageSize: 100 * 1024 }
+      ]) {
+        it(`should refuse a ${size}-byte message over a maxMessageSize of ${maxMessageSize}`, async function () {
+          this.timeout(10000);
+          await socketpairFactory.withSocketpair({
+            options: { server: { socket: { maxMessageSize } }, client: { sndbuf: size } },
+            test: async ({ server, client }) => {
+              if (client.getBufferSizes().sndbuf < size) {
+                this.skip(); // net.core.wmem_max is too small here for a buffer that holds the message
+              }
+              client.on("error", () => {});
+              const received = [];
+              server.on("data", (data) => received.push(data));
+              const failed = new Promise((resolve) => server.once("error", resolve));
+              client.write(Buffer.alloc(size));
+              const error = await failed;
+              assert.strictEqual(error.code, "EMSGSIZE");
+              assert.match(error.message, new RegExp(`longer than maxMessageSize \\(${maxMessageSize} bytes\\)`));
+              assert.strictEqual(received.length, 0);
+              client.destroy();
+            }
+          });
+        });
+      }
+
+      it("should refuse a maxMessageSize that is not a positive integer", () => {
+        const lksctp = require("../lib/index.js");
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, maxMessageSize: 0 }), /maxMessageSize must be/);
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, maxMessageSize: "1" }), /maxMessageSize must be/);
+      });
+    });
+
     it("should say why a message larger than the send buffer is refused", async () => {
       await socketpairFactory.withSocketpair({
         options: { client: { sndbuf: 32768 } },
