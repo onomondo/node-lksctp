@@ -302,11 +302,11 @@ The fields `status()` had before 1.0 beyond these (`tag`, `incomingQueue`, `outg
 
 ### `duplex`.end([data[, encoding]][, callback])
 
-Like Node's [Net]. Performs a normal SCTP shutdown.
+Like Node's [Net]. Performs a normal SCTP shutdown, closing the writing side only ([shutdown with SHUT_WR](https://datatracker.ietf.org/doc/html/rfc6458#section-4.1.7)), as `net.Socket`'s `end()` half-closes: the socket reads on, and the data the peer still sends arrives. `'end'` and then `'close'` follow when the association is over (the kernel's SCTP_SHUTDOWN_COMP), or `'error'` and `'close'` if it is lost on the way.
 
 ### `duplex`.destroy([error])
 
-Like Node's [Net]. If the stream has not been closed with `end()`, it aborts the association (ABORT via [SO_LINGER](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.4)).
+Like Node's [Net]. If the association is up and neither side has begun to shut it down, it aborts it (ABORT via [SO_LINGER](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.4)). One that is shutting down — by `end()`, or by the peer — is left to the kernel to finish, which still delivers what it holds of this side's data.
 
 ### `duplex`.address() -> { address: string, family: "IPv4", port: number }
 

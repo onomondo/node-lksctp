@@ -270,6 +270,45 @@ describe("socket", function () {
     });
   });
 
+  describe("end()", () => {
+    it("should keep reading until the peer has ended too: what the peer sent before our SHUTDOWN reached it arrives", async () => {
+      // net.Socket's end() closes the writing side only, and the socket reads on until the peer's FIN. An SCTP socket
+      // does the same with shutdown(SHUT_WR) (RFC 6458 section 4.1.7): the association goes into SHUTDOWN-PENDING and the
+      // data the peer still sends is delivered. Until 1.0, end() called shutdown(SHUT_RDWR): the kernel acknowledged that
+      // data and threw it away, and 'close' came as the SHUTDOWN went out.
+      await socketpairFactory.withSocketpair({
+        test: async ({ server, client }) => {
+          let written = 0;
+          let settled = 0;
+          const allSettled = new Promise((resolve) => {
+            for (let i = 0; i < 200; i += 1) {
+              server.write(Buffer.alloc(1000, i), (err) => {
+                if (!err) {
+                  written += 1;
+                }
+                settled += 1;
+                if (settled === 200) {
+                  resolve();
+                }
+              });
+            }
+          });
+          server.on("error", () => {});
+          let received = 0;
+          client.on("data", () => {
+            received += 1;
+          });
+          const closed = new Promise((resolve) => client.once("close", resolve));
+          // at the first message, with the rest on their way
+          client.once("data", () => client.end());
+          await Promise.all([closed, allSettled]);
+          assert.ok(written > 0, "the server wrote nothing");
+          assert.strictEqual(received, written, `${received} of the ${written} messages the server wrote arrived`);
+        }
+      });
+    });
+  });
+
   describe("send / receive", () => {
     const sendAndReceiveTest = ({ sender, receiver, packetToSend }) => {
       return new Promise((resolve, reject) => {
