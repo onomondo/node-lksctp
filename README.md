@@ -82,9 +82,11 @@ RUN make install
   the end of the shutdown; with a peer that no longer answers, that is when the kernel gives up on it (the
   association's retransmission limit, see `timers`). Code that waited for `'close'` after `end()` waits that long;
   `destroy()` still ends a socket at once.
-- **`destroy()` aborts only an association that is up and not shutting down.** In 0.x it sent an ABORT whenever
-  `end()` had not been called, also when the peer had begun the shutdown, and the data the kernel still held for the
-  peer was lost. An association shutting down, from either side, is now left to the kernel to finish.
+- **`destroy()` shuts the association down, as `net.Socket`'s closes; `resetAndDestroy()` aborts it.** In 0.x
+  `destroy()` sent an ABORT whenever `end()` had not been called: the peer got `ECONNRESET`, also when it had begun
+  the shutdown itself, and the data the kernel still held for it was lost. Now it is a plain `close()`, and the kernel
+  aborts only if data the peer sent is left unread, as TCP resets. Code that relied on `destroy()` to abort calls
+  `resetAndDestroy()`, as with `net.Socket`.
 
 ### Upgrading from 0.3 and earlier
 
@@ -315,7 +317,11 @@ Like Node's [Net]. Performs a normal SCTP shutdown, closing the writing side onl
 
 ### `duplex`.destroy([error])
 
-Like Node's [Net]. If the association is up and neither side has begun to shut it down, it aborts it (ABORT via [SO_LINGER](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.4)). One that is shutting down — by `end()`, or by the peer — is left to the kernel to finish, which still delivers what it holds of this side's data.
+Like Node's [Net]. Closes the socket with a plain `close()`: the kernel shuts the association down and still delivers what it holds of this side's data, as TCP sends what it holds and a FIN. If data the peer sent is left unread in the kernel, the kernel aborts the association instead, as TCP resets. When this module ends a socket on an error (a peer refused, a message it cannot send), an association still up and not shutting down is aborted.
+
+### `duplex`.resetAndDestroy() -> `duplex`
+
+Like Node's [Net]. Aborts the association (ABORT via [SO_LINGER](https://datatracker.ietf.org/doc/html/rfc6458#section-8.1.4) 0) and destroys the socket, also after `end()`: the peer gets `ECONNRESET`, and what either side still holds is dropped. A socket already destroyed is left as it is.
 
 ### `duplex`.address() -> { address: string, family: "IPv4", port: number }
 

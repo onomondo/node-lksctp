@@ -309,6 +309,56 @@ describe("socket", function () {
     });
   });
 
+  describe("destroy() and resetAndDestroy()", () => {
+    it("should shut the association down on destroy(), as net.Socket closes: what the kernel took arrives, then 'end'", async () => {
+      // net.Socket's destroy() is a plain close(): TCP sends what it holds and a FIN. An SCTP socket closed so shuts
+      // the association down (RFC 9260 section 9.2). Until 1.0, destroy() without end() set SO_LINGER 0 and aborted:
+      // the peer got ECONNRESET and lost what the kernel still held for it.
+      await socketpairFactory.withSocketpair({
+        test: async ({ server, client }) => {
+          const count = 50;
+          let received = 0;
+          const ended = new Promise((resolve, reject) => {
+            server.on("data", () => {
+              received += 1;
+            });
+            server.on("error", reject);
+            server.on("end", resolve);
+          });
+          await Promise.all(Array.from({ length: count }, (_, i) => new Promise((resolve, reject) => {
+            client.write(Buffer.alloc(1000, i), (err) => (err ? reject(err) : resolve()));
+          })));
+          client.destroy();
+          await ended;
+          assert.strictEqual(received, count, `${received} of the ${count} messages arrived before the end`);
+        }
+      });
+    });
+
+    it("should abort the association on resetAndDestroy(), as net.Socket's resets", async () => {
+      await socketpairFactory.withSocketpair({
+        test: async ({ server, client }) => {
+          const reset = new Promise((resolve, reject) => {
+            server.on("error", (err) => {
+              if (doesErrorRelateToCode({ error: err, code: "ECONNRESET" })) {
+                resolve();
+              } else {
+                reject(err);
+              }
+            });
+            server.on("end", () => reject(Error("unexpected graceful end")));
+          });
+          server.resume();
+          assert.strictEqual(client.resetAndDestroy(), client);
+          assert.strictEqual(client.destroyed, true);
+          await reset;
+          // a socket already destroyed is left as it is
+          assert.strictEqual(client.resetAndDestroy(), client);
+        }
+      });
+    });
+  });
+
   describe("send / receive", () => {
     const sendAndReceiveTest = ({ sender, receiver, packetToSend }) => {
       return new Promise((resolve, reject) => {
@@ -525,7 +575,7 @@ describe("socket", function () {
           receiver.resume();
           sender.resume();
 
-          sender.destroy();
+          sender.resetAndDestroy();
         });
       };
 
@@ -547,7 +597,7 @@ describe("socket", function () {
             reject(Error("unexpected graceful end"));
           });
 
-          receiver.destroy();
+          receiver.resetAndDestroy();
 
           const packetToSend = generatePseudoRandomBuffer({ size: 1000 });
           for (let i = 0; i < 10; i += 1) {
@@ -876,7 +926,7 @@ describe("socket", function () {
       it("should learn that the peer aborted — client", async () => {
         const { server, conn, client } = await unreadPair();
         const closed = learns(client);
-        conn.destroy();
+        conn.resetAndDestroy();
         assert.strictEqual(await closed, true, "the client did not learn the abort");
         server.close();
       });
@@ -885,7 +935,7 @@ describe("socket", function () {
         const { server, conn, client } = await unreadPair();
         conn.on("error", () => {});
         const closed = learns(conn);
-        client.destroy();
+        client.resetAndDestroy();
         assert.strictEqual(await closed, true, "the accepted socket did not learn the abort");
         server.close();
       });
