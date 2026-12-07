@@ -76,6 +76,15 @@ RUN make install
 - **Numeric options are checked.** `MIS`, `OS`, `sack`, `highWaterMark` and the `sid`/`ppid` of a written message must
   be integers that fit their fields. A value that used to be truncated without a word (`MIS: 70000` became 4464) or to
   fail later (`OS: "5"`) now throws from `connect()` / `listen()`, or fails the write.
+- **`end()` closes the writing side only, and `'close'` comes when the association is over.** In 0.x `end()` shut
+  both sides: the kernel acknowledged the data the peer still sent and dropped it, and `'close'` came as soon as the
+  SHUTDOWN went out. Now the socket reads on, as a `net.Socket` does after `end()`, and `'end'` and `'close'` follow
+  the end of the shutdown; with a peer that no longer answers, that is when the kernel gives up on it (the
+  association's retransmission limit, see `timers`). Code that waited for `'close'` after `end()` waits that long;
+  `destroy()` still ends a socket at once.
+- **`destroy()` aborts only an association that is up and not shutting down.** In 0.x it sent an ABORT whenever
+  `end()` had not been called, also when the peer had begun the shutdown, and the data the kernel still held for the
+  peer was lost. An association shutting down, from either side, is now left to the kernel to finish.
 
 ### Upgrading from 0.3 and earlier
 
