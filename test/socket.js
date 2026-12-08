@@ -550,6 +550,52 @@ describe("socket", function () {
           }
         });
       });
+
+      it("should leave the shutdown to the kernel when a write is refused for it before the peer's end is read", async () => {
+        // The peer ends while this side has data on its way to it and reads nothing (the user does not take what the
+        // socket holds): the socket has not read the peer's end when the kernel refuses a write for the SHUTDOWN
+        // (ESHUTDOWN, RFC 9260 section 9.2). Aborting then threw away what the kernel still held for the peer.
+        await socketpairFactory.withSocketpair({
+          options: {
+            // the server stops reading at the client's first message
+            server: { socket: { highWaterMark: 1024, sndbuf: 1 << 20 } },
+            // the client holds little and reads nothing at first: the server's data waits in the server's kernel
+            client: { highWaterMark: 1024, rcvbuf: 32768 }
+          },
+          test: async ({ server, client }) => {
+            client.pause();
+            let written = 0;
+            for (let i = 0; i < 80; i += 1) {
+              server.write(Buffer.alloc(1000, i), (err) => {
+                if (!err) {
+                  written += 1;
+                }
+              });
+            }
+            client.write(Buffer.alloc(2000, 1));
+            client.end();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            const refused = new Promise((resolve) => server.once("error", resolve));
+            server.write(Buffer.from("late"));
+            const error = await refused;
+            assert.ok(["ESHUTDOWN", "EPIPE"].includes(error.code), String(error));
+
+            let received = 0;
+            const outcome = new Promise((resolve) => {
+              client.on("error", resolve);
+              client.on("close", () => resolve(undefined));
+            });
+            client.on("data", () => {
+              received += 1;
+            });
+            client.resume();
+            assert.strictEqual(await outcome, undefined);
+            assert.ok(written > 0, "the server wrote nothing");
+            assert.strictEqual(received, written, `${received} of the ${written} messages the server wrote arrived`);
+          }
+        });
+      });
     });
 
     describe("abort", () => {
