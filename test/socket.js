@@ -1022,6 +1022,35 @@ describe("socket", function () {
         server.close();
       });
 
+      it("should learn that the peer aborted before the server accepted the association", async () => {
+        // A client that aborts at once (its ABORT in before the server's accept()): the accepted socket gets the
+        // association already lost, with no error of its own to read.
+        const server = lksctp.createServer();
+        const outcome = new Promise((resolve) => {
+          server.on("connection", (conn) => {
+            let error = undefined;
+            conn.on("error", (err) => {
+              error = err;
+            });
+            conn.on("close", () => resolve(error));
+          });
+        });
+        server.listen({ host: "127.0.0.1", port: 0 }, () => {
+          const client = lksctp.connect({ host: "127.0.0.1", port: server.address().port });
+          client.on("error", () => {});
+          client.resetAndDestroy();
+        });
+        let timer = undefined;
+        const late = new Promise((resolve) => {
+          timer = setTimeout(() => resolve("still open"), 3000);
+        });
+        const result = await Promise.race([outcome, late]);
+        clearTimeout(timer);
+        server.close();
+        assert.notStrictEqual(result, "still open", "the accepted socket did not learn the abort");
+        assert.ok(doesErrorRelateToCode({ error: result, code: "ECONNRESET" }), String(result));
+      });
+
       it("should hold what the peer sent in its buffer", async () => {
         const { server, conn, client } = await unreadPair();
         conn.write(Buffer.from("unread"));
