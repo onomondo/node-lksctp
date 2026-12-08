@@ -912,6 +912,42 @@ describe("socket", function () {
         });
       });
 
+      it(`should set the typeOfService on each accepted association, and drop one the kernel refuses it on`, async () => {
+        // A kernel may not copy IP_TOS from the listening socket to an accepted one (Linux 7.0 does, so the test above
+        // cannot tell): the server sets it on each before 'connection'. The kernel's refusal is played.
+        const lksctp = require("../lib/index.js");
+        const native = require("../lib/native.js");
+        const constants = require("../lib/constants.js");
+        const setsockoptIpTos = native.setsockopt_ip_tos;
+        const fds = [];
+        native.setsockopt_ip_tos = (args) => {
+          fds.push(args.fd);
+          // the first is the listening socket's
+          return fds.length === 1 ? setsockoptIpTos(args) : { errno: constants.errno.EINVAL };
+        };
+
+        const server = lksctp.createServer({ typeOfService: 0x68 });
+        let client = undefined;
+        try {
+          const outcome = await new Promise((resolve) => {
+            server.on("connection", () => resolve("connection"));
+            server.on("drop", resolve);
+            server.listen({ host: "127.0.0.1", port: 0 }, () => {
+              client = lksctp.connect({ host: "127.0.0.1", port: server.address().port });
+              client.on("error", () => {});
+            });
+          });
+          assert.strictEqual(fds.length, 2);
+          assert.notStrictEqual(fds[1], fds[0]);
+          assert.match(outcome.reason, /typeOfService could not be set on the association: .*EINVAL/);
+          assert.strictEqual(outcome.remoteAddress, "127.0.0.1");
+        } finally {
+          native.setsockopt_ip_tos = setsockoptIpTos;
+          client?.destroy();
+          server.close();
+        }
+      });
+
       it(`should refuse a typeOfService that is not a TOS byte`, () => {
         const lksctp = require("../lib/index.js");
         assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, typeOfService: 300 }), /between 0 and 255/);
@@ -998,6 +1034,57 @@ describe("socket", function () {
         conn.destroy();
         client.destroy();
         server.close();
+      });
+    });
+
+    it("should run a socket's events in the async context it was made in", async () => {
+      // The poller's callback is made through Node (napi_make_callback), as Node makes its own I/O callbacks: an
+      // AsyncLocalStorage store around connect() is the client's, one around listen() the server's and its sockets'.
+      const { AsyncLocalStorage } = require("node:async_hooks");
+      const lksctp = require("../lib/index.js");
+      const storage = new AsyncLocalStorage();
+      const seen = {};
+
+      const server = lksctp.createServer();
+      const done = new Promise((resolve, reject) => {
+        storage.run("listen()", () => {
+          server.on("connection", (connection) => {
+            seen.connection = storage.getStore();
+            connection.on("data", () => {
+              seen.acceptedData = storage.getStore();
+              connection.write(Buffer.from("pong"));
+            });
+            connection.on("error", reject);
+          });
+          server.listen({ host: "127.0.0.1", port: 0 }, () => {
+            storage.run("connect()", () => {
+              const client = lksctp.connect({ host: "127.0.0.1", port: server.address().port });
+              client.on("connect", () => {
+                seen.connect = storage.getStore();
+                client.write(Buffer.from("ping"));
+              });
+              client.on("data", () => {
+                seen.clientData = storage.getStore();
+                client.end();
+              });
+              client.on("close", () => {
+                seen.close = storage.getStore();
+                resolve();
+              });
+              client.on("error", reject);
+            });
+          });
+        });
+      });
+
+      await done;
+      server.close();
+      assert.deepStrictEqual(seen, {
+        connection: "listen()",
+        acceptedData: "listen()",
+        connect: "connect()",
+        clientData: "connect()",
+        close: "connect()"
       });
     });
 
@@ -1120,7 +1207,8 @@ describe("socket", function () {
               if (client.getBufferSizes().sndbuf < size) {
                 this.skip(); // net.core.wmem_max is too small here for a buffer that holds the message
               }
-              client.on("error", () => {});
+              // the peer learns it at once: the association is aborted, not shut down
+              const reset = new Promise((resolve) => client.once("error", resolve));
               const received = [];
               server.on("data", (data) => received.push(data));
               const failed = new Promise((resolve) => server.once("error", resolve));
@@ -1129,6 +1217,7 @@ describe("socket", function () {
               assert.strictEqual(error.code, "EMSGSIZE");
               assert.match(error.message, new RegExp(`longer than maxMessageSize \\(${maxMessageSize} bytes\\)`));
               assert.strictEqual(received.length, 0);
+              assert.strictEqual((await reset).code, "ECONNRESET");
               client.destroy();
             }
           });
@@ -1313,6 +1402,20 @@ describe("socket", function () {
         assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: 1 }), /auth must be an object/);
         assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: { chunks: [256] } }), /0-255/);
         assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: { required: "yes" } }), /boolean/);
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, auth: { hmacs: [0] } }), /1-65535/);
+      });
+
+      it("should hand the kernel the HMAC identifiers given, which refuses a list without SHA-1", async () => {
+        // RFC 4895 section 6.1: HMAC-SHA-1 is mandatory to support, and the kernel takes no list without it (EINVAL)
+        const dial = (hmacs) => new Promise((resolve) => {
+          const socket = lksctp.connect({ host: "127.0.0.1", port: 1, auth: { hmacs } });
+          socket.once("error", resolve);
+        });
+        const refused = await dial([3]);
+        assert.strictEqual(refused.code, "EINVAL");
+        assert.match(refused.message, /SCTP_HMAC_IDENT/);
+        // taken, the list gets as far as the dial: nobody listens there
+        assert.strictEqual((await dial([3, 1])).code, "ECONNREFUSED");
       });
     });
 
