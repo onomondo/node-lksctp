@@ -1000,6 +1000,63 @@ describe("socket", function () {
           });
         });
       }
+
+      it("should drop the parts of a message whose partial delivery the kernel aborted", async () => {
+        // A peer that abandons a message the kernel is handing up in parts — PR-SCTP's FORWARD TSN (RFC 3758) — makes
+        // the kernel say SCTP_PARTIAL_DELIVERY_ABORTED (RFC 6458 section 6.1.5) after the parts it gave. This module
+        // sends with no PR-SCTP policy, so the receive is played: a part without MSG_EOR, the notification, and then
+        // what the peer really sends.
+        const os = require("node:os");
+        const native = require("../lib/native.js");
+        const constants = require("../lib/constants.js");
+
+        // struct sctp_pdapi_event: type, flags, length, indication (0, SCTP_PARTIAL_DELIVERY_ABORTED), stream, seq, id
+        const pdapiAborted = Buffer.alloc(24);
+        const littleEndian = os.endianness() === "LE";
+        const view = new DataView(pdapiAborted.buffer, pdapiAborted.byteOffset, pdapiAborted.length);
+        view.setUint16(0, constants.SCTP_PARTIAL_DELIVERY_EVENT, littleEndian);
+        view.setUint32(4, pdapiAborted.length, littleEndian);
+
+        const played = [
+          { bytes: Buffer.alloc(1000, 0xaa), flags: 0, rcvinfo: { sid: 0, ssn: 0, flags: 0, ppid: 0, context: 0 } },
+          { bytes: pdapiAborted, flags: constants.MSG_NOTIFICATION | constants.MSG_EOR }
+        ];
+
+        await socketpairFactory.withSocketpair({
+          test: async ({ server, client }) => {
+            const received = [];
+            server.on("data", (data) => received.push(data));
+
+            const sctpRecvv = native.sctp_recvv;
+            let playedOn = undefined;
+            native.sctp_recvv = (args) => {
+              playedOn = playedOn ?? args.fd;
+              if (args.fd !== playedOn || played.length === 0) {
+                return sctpRecvv(args);
+              }
+              const { bytes, flags, rcvinfo } = played.shift();
+              bytes.copy(args.messageBuffer);
+              return { errno: 0, bytesReceived: bytes.length, flags, rcvinfo };
+            };
+
+            try {
+              client.write(Buffer.from("after"));
+              const until = Date.now() + 2000;
+              while (received.length === 0 && Date.now() < until) {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+            } finally {
+              native.sctp_recvv = sctpRecvv;
+            }
+
+            assert.strictEqual(played.length, 0, "the receive was not played");
+            assert.deepStrictEqual(received.map(String), ["after"]);
+
+            server.destroy();
+            client.destroy();
+          }
+        });
+      });
     });
 
     describe("maxMessageSize", () => {
