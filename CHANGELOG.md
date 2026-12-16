@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.0.0](https://github.com/onomondo/node-lksctp/compare/v0.4.0...v1.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* behaviour changes, see "Upgrading from 0.x.x" in the README.
+    - sockets start reading on their own;
+    - destroy() shuts the association down instead of aborting it; call
+      resetAndDestroy() to abort;
+    - after end(), 'close' comes when the shutdown is over;
+    - status() drops the fields that were never in SCTP_STATUS;
+    - invalid numeric options throw;
+    - SCTP_SENDER_DRY_EVENT is subscribed only while senderDry() waits;
+    - events run in the async context the socket was created in.
+
+### Features
+
+* socket options (TOS, timers, buffers, reusePort, chunk auth), Node 26 support, and fixes ([#44](https://github.com/onomondo/node-lksctp/issues/44)) ([496d0eb](https://github.com/onomondo/node-lksctp/commit/496d0eb11aad2f476ae500bc7add11df53387cba))
+
 ## [0.4.0](https://github.com/onomondo/node-lksctp/compare/v0.3.1...v0.4.0) (2026-09-24)
 
 
