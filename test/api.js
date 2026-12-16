@@ -1368,4 +1368,85 @@ describe("api", () => {
       });
     });
   });
+
+  describe("a write with a sid or ppid that is not one", () => {
+    for (const [field, value, message] of [
+      ["sid", "1", /sid must be an integer between 0 and 65535, not 1/],
+      ["sid", 70000, /sid must be an integer between 0 and 65535, not 70000/],
+      ["ppid", -1, /ppid must be an integer between 0 and 4294967295, not -1/],
+      ["ppid", 1.5, /ppid must be an integer between 0 and 4294967295, not 1.5/]
+    ]) {
+      it(`should fail the write with ${field} ${JSON.stringify(value)}, as an error of the socket`, async () => {
+        await socketpairFactory.withSocketpair({
+          test: async ({ server, client }) => {
+            const data = Buffer.from("x");
+            data[field] = value;
+            const written = new Promise((resolve) => client.write(data, resolve));
+            const errored = events.once(client, "error");
+            assert.match(String(await written), message);
+            const [error] = await errored;
+            assert.match(error.message, message);
+            server.destroy();
+          }
+        });
+      });
+    }
+  });
+
+  describe("a connect() that fails at once", () => {
+    const openDescriptors = () => nodeFs.readdirSync("/proc/self/fd").length;
+
+    const failure = (options) => new Promise((resolve) => {
+      const socket = lksctp.connect(options);
+      socket.once("connect", () => resolve(undefined));
+      socket.once("error", resolve);
+    });
+
+    it("should close its socket when the bind fails", async () => {
+      const before = openDescriptors();
+      // TEST-NET-1 (RFC 5737): an address no host here has
+      const error = await failure({ host: "127.0.0.1", port: 1, localAddress: "192.0.2.1" });
+      assert.strictEqual(error?.code, "EADDRNOTAVAIL", String(error));
+      assert.strictEqual(openDescriptors(), before);
+    });
+
+    it("should close its socket when the dial is refused at once", async () => {
+      const before = openDescriptors();
+      // a broadcast address: connectx() refuses it before anything is sent
+      const error = await failure({ host: "255.255.255.255", port: 1 });
+      assert.strictEqual(error?.code, "EINVAL", String(error));
+      assert.strictEqual(openDescriptors(), before);
+    });
+  });
+
+  describe("options checked before the socket is made", () => {
+    // refused after the socket was made — by native.js's assertions, or by a check that came too late — an option left
+    // the socket open; and one too large for its field was cut down to fit
+    const openDescriptors = () => nodeFs.readdirSync("/proc/self/fd").length;
+
+    const refusals = [
+      [{ MIS: 70000 }, /MIS must be an integer between 0 and 65535/],
+      [{ OS: "5" }, /OS must be an integer between 0 and 65535/],
+      [{ sack: null }, /sack must be an object/],
+      [{ sack: { delay: "200" } }, /sack.delay must be an integer/],
+      [{ sack: { freq: -1 } }, /sack.freq must be an integer/],
+      [{ noDelay: "yes" }, /noDelay must be a boolean/],
+      [{ highWaterMark: -1 }, /highWaterMark must be a non-negative integer/]
+    ];
+
+    for (const [options, message] of refusals) {
+      it(`should refuse ${JSON.stringify(options)} from connect() and leave no socket open`, () => {
+        const before = openDescriptors();
+        assert.throws(() => lksctp.connect({ host: "127.0.0.1", port: 1, ...options }), message);
+        assert.strictEqual(openDescriptors(), before);
+      });
+
+      it(`should refuse ${JSON.stringify(options)} from listen() and leave no socket open`, () => {
+        const server = lksctp.createServer(options);
+        const before = openDescriptors();
+        assert.throws(() => server.listen({ host: "127.0.0.1", port: 0 }), message);
+        assert.strictEqual(openDescriptors(), before);
+      });
+    }
+  });
 });
